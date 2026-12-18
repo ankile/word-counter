@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requireOwnedBook, requireOwnedPage, requireUserId } from "./auth";
+import { deletePageLemmas } from "./lemmas";
 import { openSlots } from "./sampling";
 import { resolveOrdinary, shortPageBelow } from "./stats";
 
@@ -29,6 +30,7 @@ export async function queueOcr(ctx: MutationCtx, book: Doc<"books">, page: Pick<
 }
 
 export async function deletePage(ctx: MutationCtx, page: Doc<"pages">) {
+  await deletePageLemmas(ctx, page._id);
   await ctx.storage.delete(page.imageStorageId);
   await ctx.db.delete("pages", page._id);
 }

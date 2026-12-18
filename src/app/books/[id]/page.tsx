@@ -29,6 +29,7 @@ export default function BookPage({ params }: PageProps<"/books/[id]">) {
   const bookId = use(params).id as Id<"books">;
   const book = useQuery(api.books.get, { id: bookId });
   const removeBook = useMutation(api.books.remove);
+  const recomputeLemmas = useMutation(api.lemmas.recomputeForBook);
   const router = useRouter();
 
   const handleDelete = async () => {
@@ -105,7 +106,16 @@ export default function BookPage({ params }: PageProps<"/books/[id]">) {
 
         {book.processedCount > 0 && (
           <div id="vocabulary" className="mt-6 scroll-mt-24">
-            <VocabularyCard stats={book.vocabulary} processedPages={book.processedCount} textPages={book.vocabularyPageCount} totalPages={book.totalPages} />
+            <VocabularyCard
+              stats={book.vocabulary}
+              lemmaStats={book.lemmaVocabulary}
+              lemmaStatus={book.lemmaStatus ?? null}
+              lemmasStale={book.lemmasStale}
+              onRecomputeLemmas={() => void recomputeLemmas({ bookId })}
+              processedPages={book.processedCount}
+              textPages={book.vocabularyPageCount}
+              totalPages={book.totalPages}
+            />
           </div>
         )}
 

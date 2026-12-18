@@ -124,4 +124,30 @@ describe("computeVocabularyStats", () => {
   test("skips the projection without the book's page count", () => {
     expect(computeVocabularyStats(pages, undefined)!.projection).toBeNull();
   });
+
+  test("supports custom tokenizers and calibratedLogSd for lemma vocabulary", () => {
+    const inflectedPages = [
+      "walk walked walking run ran running cat cats dog dogs",
+      "walk walks walked run runs cat dog bird birds tree",
+      "walk walking run running cat cats bird tree trees leaf",
+      "walked walks ran runs dog dogs bird birds leaf leaves",
+    ];
+    const formStats = computeVocabularyStats(inflectedPages, 40, 400)!;
+    const mapToStem = (t: string) =>
+      t
+        .split(/\s+/)
+        .map((w) =>
+          w.startsWith("walk") ? "walk"
+          : w.startsWith("run") || w === "ran" ? "run"
+          : w.startsWith("leaf") || w === "leaves" ? "leaf"
+          : w.replace(/s$/, "")
+        );
+    const lemmaStats = computeVocabularyStats(inflectedPages, 40, 400, {
+      tokenize: mapToStem,
+      calibratedLogSd: 0.8,
+    })!;
+    expect(lemmaStats.seenUniqueWords).toBe(7);
+    expect(lemmaStats.seenUniqueWords).toBeLessThan(formStats.seenUniqueWords);
+    expect(lemmaStats.projection!.calibratedPercent).toBeCloseTo(100 * (Math.exp(0.8 / Math.sqrt(4)) - 1), 6);
+  });
 });

@@ -6,6 +6,7 @@ import { query } from "./_generated/server";
 import { requireUserId } from "./auth";
 import { resolveLanguage } from "./books";
 import { bookDifficulty } from "./difficulty";
+import { pageLemmasForBook } from "./lemmas";
 import { pagesForBook } from "./pages";
 
 /** The signed-in reader's books that can be compared, in the order they were added (so each keeps its colour). */
@@ -20,8 +21,14 @@ export const list = query({
     const compared = [];
     for (const book of books.sort((a, b) => a._creationTime - b._creationTime)) {
       const pages = (await pagesForBook(ctx, book._id)).filter((p) => p.status === "done");
+      const pageLemmasMap = await pageLemmasForBook(ctx, book._id);
       const difficulty = bookDifficulty(
-        pages.map((p) => ({ ...p, wordCount: p.wordCount!, extractedText: p.extractedText! })),
+        pages.map((p) => ({
+          ...p,
+          wordCount: p.wordCount!,
+          extractedText: p.extractedText!,
+          pageLemmas: pageLemmasMap.get(p._id),
+        })),
         book.totalPages,
         resolveLanguage(book, pages)
       );

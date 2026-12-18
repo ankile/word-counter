@@ -2,13 +2,15 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { requireOwnedBook, requireUserId } from "./auth";
+import { computeBreakdownFromPageLemmas } from "./lemmaCore";
+import { pageLemmasForBook } from "./lemmas";
 import { deletePage, pagesForBook } from "./pages";
 import { buildWordEstimatePayload, publishBlocker, samePayload } from "./publish";
 import { drawPages, growSlots, openSlots, shrinkSlots, slotShortfall } from "./sampling";
 import { averageReadability, computeBookEstimate, MIN_RANDOM_PAGES } from "./stats";
 import { COUNTING_VERSION } from "./textAnalysis";
 import { wordEstimatePayload } from "./validators";
-import { computeVocabularyStats, vocabularyTokens } from "./vocabulary";
+import { CALIBRATED_LOG_SD_LEMMAS, computeVocabularyStats, vocabularyTokens } from "./vocabulary";
 
 function summarizePages(pages: Doc<"pages">[]) {
   const processed = pages.filter((p) => p.status === "done");
@@ -89,6 +91,30 @@ export const get = query({
       estimate?.totalWords ?? undefined
     );
 
+    const pageLemmasMap = await pageLemmasForBook(ctx, book._id);
+    const alignedPageLemmas = processed.map((p) => pageLemmasMap.get(p._id));
+    const hasAllPageLemmas =
+      processed.length > 0 &&
+      processed.every((p, i) => alignedPageLemmas[i] !== undefined || vocabularyTokens(p.extractedText!).length === 0);
+    let lemmaVocabulary = null;
+    if (hasAllPageLemmas) {
+      const lemmaStats = computeVocabularyStats(
+        processed.map((p) => p.extractedText!),
+        book.totalPages,
+        estimate?.totalWords ?? undefined,
+        {
+          tokenize: (_, i) => alignedPageLemmas[i]?.wordLemmas ?? [],
+          calibratedLogSd: CALIBRATED_LOG_SD_LEMMAS,
+        }
+      );
+      if (lemmaStats) {
+        lemmaVocabulary = {
+          ...lemmaStats,
+          breakdown: computeBreakdownFromPageLemmas(alignedPageLemmas.flatMap((pl) => (pl ? [pl] : []))),
+        };
+      }
+    }
+
     const publishInput = {
       trackerBookId: book.trackerBookId,
       editionId: book.editionId,
@@ -113,6 +139,8 @@ export const get = query({
       openSlots,
       slotShortfall,
       vocabulary,
+      lemmaVocabulary,
+      lemmasStale: processed.some((p, i) => vocabularyTokens(p.extractedText!).length > 0 && alignedPageLemmas[i] === undefined),
       publish: {
         blocker: publishBlocker(publishInput),
         payload,

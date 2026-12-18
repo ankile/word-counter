@@ -10,6 +10,29 @@ export const pageStatus = v.union(
 // How a page came to be sampled: picked by hand, or drawn uniformly from the book's pages
 export const pageOrigin = v.union(v.literal("chosen"), v.literal("random"));
 
+export const lemmaKind = v.union(
+  v.literal("word"),
+  v.literal("proper"),
+  v.literal("number"),
+  v.literal("ocr_error"),
+  v.literal("foreign")
+);
+
+export const lemmaStatus = v.union(
+  v.literal("pending"),
+  v.literal("processing"),
+  v.literal("done"),
+  v.literal("error")
+);
+
+// Pass-2 in-context override for one ambiguous token occurrence on a page
+export const lemmaOverride = v.object({
+  index: v.number(),
+  form: v.string(),
+  kind: lemmaKind,
+  lemmas: v.array(v.string()),
+});
+
 // OCR word bounding box, in original image pixel coordinates
 export const boundingBox = v.object({
   text: v.string(),
@@ -46,6 +69,9 @@ export const wordEstimatePayload = v.object({
 
 export type PageStatus = Infer<typeof pageStatus>;
 export type PageOrigin = Infer<typeof pageOrigin>;
+export type LemmaKind = Infer<typeof lemmaKind>;
+export type LemmaStatus = Infer<typeof lemmaStatus>;
+export type LemmaOverride = Infer<typeof lemmaOverride>;
 export type BoundingBox = Infer<typeof boundingBox>;
 export type Readability = Infer<typeof readability>;
 export type WordEstimatePayload = Infer<typeof wordEstimatePayload>;

@@ -1,6 +1,15 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { boundingBox, pageOrigin, pageStatus, readability, wordEstimatePayload } from "./validators";
+import {
+  boundingBox,
+  lemmaKind,
+  lemmaOverride,
+  lemmaStatus,
+  pageOrigin,
+  pageStatus,
+  readability,
+  wordEstimatePayload,
+} from "./validators";
 
 export default defineSchema({
   books: defineTable({
@@ -29,6 +38,13 @@ export default defineSchema({
     growthSlots: v.optional(v.array(v.number())),
     // The last estimate sent to Book Tracker
     published: v.optional(v.object({ publishedAt: v.number(), measuredAt: v.string(), payload: wordEstimatePayload })),
+    // Lemmatization state for this book's sampled pages
+    lemmaStatus: v.optional(lemmaStatus),
+    lemmatizerVersion: v.optional(v.number()),
+    lemmaModel: v.optional(v.string()),
+    lemmaError: v.optional(v.string()),
+    lemmaUpdatedAt: v.optional(v.number()),
+    lemmaDisagreementCount: v.optional(v.number()),
   }).index("by_owner_and_tracker_book_id", ["ownerId", "trackerBookId"]),
 
   pages: defineTable({
@@ -55,5 +71,61 @@ export default defineSchema({
     boundingBoxes: v.optional(v.array(boundingBox)),
     // English pages only
     readability: v.optional(readability),
+    // Pass-2 in-context overrides for ambiguous tokens on this page
+    lemmaOverrides: v.optional(v.array(lemmaOverride)),
+    lemmaOverridesVersion: v.optional(v.number()),
   }).index("by_book_and_page_number", ["bookId", "pageNumber"]),
+
+  // Language-level cache of Pass-1 lemmatizations, shared across all books in that language
+  lemmaForms: defineTable({
+    language: v.string(),
+    form: v.string(),
+    kind: lemmaKind,
+    lemmas: v.array(v.string()),
+    corrected: v.optional(v.string()),
+    ambiguous: v.boolean(),
+    alternatives: v.array(v.string()),
+    model: v.string(),
+    lemmatizerVersion: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_language_form_version", ["language", "form", "lemmatizerVersion"])
+    .index("by_version", ["lemmatizerVersion"]),
+
+  // Materialized per-page lemma stream and distinct form kinds so book/compare queries run in O(pages)
+  pageLemmas: defineTable({
+    bookId: v.id("books"),
+    pageId: v.id("pages"),
+    lemmatizerVersion: v.number(),
+    // Token stream of normalized vocabulary word lemmas (in page order, for Hurlbert rarefaction & growth curves)
+    wordLemmas: v.array(v.string()),
+    // Distinct lowercased surface forms on this page by kind (for sample-level breakdown stats)
+    wordForms: v.array(v.string()),
+    properForms: v.array(v.string()),
+    ocrErrorForms: v.array(v.string()),
+    foreignForms: v.array(v.string()),
+    totalForms: v.array(v.string()),
+  })
+    .index("by_book", ["bookId"])
+    .index("by_page", ["pageId"]),
+
+  // Audit log of lemmatization runs and deterministic-baseline disagreements for review
+  lemmaRuns: defineTable({
+    bookId: v.id("books"),
+    language: v.string(),
+    model: v.string(),
+    lemmatizerVersion: v.number(),
+    totalForms: v.number(),
+    cacheHits: v.number(),
+    pass1Forms: v.number(),
+    pass2Occurrences: v.number(),
+    disagreements: v.array(
+      v.object({
+        form: v.string(),
+        llmLemmas: v.array(v.string()),
+        baselineLemma: v.string(),
+      })
+    ),
+    createdAt: v.number(),
+  }).index("by_book", ["bookId", "createdAt"]),
 });

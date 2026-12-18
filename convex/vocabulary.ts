@@ -15,7 +15,9 @@ import { countWords } from "./textAnalysis";
 export const MIN_VOCABULARY_PAGES = 4;
 const Z_95 = 1.96;
 // Calibrated on 10 Project Gutenberg novels (scripts/validateVocabulary.ts)
-const CALIBRATED_LOG_SD = 0.72;
+export const CALIBRATED_LOG_SD = 0.72;
+// Re-calibrated on the same 10 novels after lemmatization (93–98% coverage across n = 4..50)
+export const CALIBRATED_LOG_SD_LEMMAS = 0.8;
 
 /** Lowercased word forms: letters and inner apostrophes; hyphenated words split; possessive 's dropped. */
 export function vocabularyTokens(text: string): string[] {
@@ -107,14 +109,30 @@ export function fitQuality(curve: GrowthCurve, rarefied: number[]) {
   };
 }
 
+export interface VocabularyOptions {
+  /** Maps a page's text (and its index in pageTexts) to the tokens counted as unique vocabulary items. */
+  tokenize?: (text: string, pageIndex: number) => string[];
+  /** Empirical log-error sd * sqrt(n) calibrated on full novels for this token type. */
+  calibratedLogSd?: number;
+}
+
 /**
  * The growth curve is in sampled pages, so it is extrapolated to as many of them as hold the book's text: given the
  * book's estimated word count, totalWords / (mean words per sampled page). Hand-picked full pages then don't inflate
  * the projection, and it agrees with wordsPerPage × pageCount. Without a word estimate, to the page count.
  */
-export function computeVocabularyStats(pageTexts: string[], totalPages: number | undefined, totalWords?: number) {
+export function computeVocabularyStats(
+  pageTexts: string[],
+  totalPages: number | undefined,
+  totalWords?: number,
+  options?: VocabularyOptions
+) {
+  const tokenize = options?.tokenize ?? ((text: string) => vocabularyTokens(text));
+  const calibratedLogSd = options?.calibratedLogSd ?? CALIBRATED_LOG_SD;
   // Blank scans still count in random sampling; fit vocabulary to pages containing words.
-  const textPages = pageTexts.map((text) => ({ text, words: new Set(vocabularyTokens(text)) })).filter((p) => p.words.size > 0);
+  const textPages = pageTexts
+    .map((text, pageIndex) => ({ text, words: new Set(tokenize(text, pageIndex)) }))
+    .filter((p) => p.words.size > 0);
   const n = textPages.length;
   if (n < MIN_VOCABULARY_PAGES) return null;
 
@@ -131,7 +149,7 @@ export function computeVocabularyStats(pageTexts: string[], totalPages: number |
     );
     const meanLoo = leaveOneOut.reduce((s, x) => s + x, 0) / n;
     const jackknifeSd = Math.sqrt(((n - 1) / n) * leaveOneOut.reduce((s, x) => s + (x - meanLoo) ** 2, 0));
-    const calibratedSd = CALIBRATED_LOG_SD / Math.sqrt(n);
+    const calibratedSd = calibratedLogSd / Math.sqrt(n);
     const sd = Math.max(jackknifeSd, calibratedSd);
     projection = {
       totalPages,

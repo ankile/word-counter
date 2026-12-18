@@ -100,5 +100,47 @@ describe("bookDifficulty", () => {
     // Four pages of 200 words: vocabulary is measured, but 800 words can't be drawn from 1,000 times
     const small = bookDifficulty(pages(4, "random", 200), 400, "en")!;
     expect(small.distinctInRandomWords).toBeNull();
+    expect(small.lemmas).toBeNull();
+  });
+
+  test("computes lemma difficulty measures alongside word forms when pageLemmas are present", () => {
+    // Collapse pairs of synthetic lexicon words into shared lemmas (simulating ~2 forms per lemma) and mark a few proper
+    const withLemmas = pages(12, "random").map((p) => {
+      const tokens = p.extractedText.replace(/\.$/, "").split(" ");
+      const wordLemmas: string[] = [];
+      const wordForms = new Set<string>();
+      const properForms = new Set<string>();
+      const totalForms = new Set<string>();
+      for (const tok of tokens) {
+        totalForms.add(tok);
+        const idx = LEXICON.indexOf(tok);
+        if (idx % 20 === 0) {
+          properForms.add(tok);
+        } else {
+          wordForms.add(tok);
+          wordLemmas.push(`L${Math.floor(idx / 2)}`);
+        }
+      }
+      return {
+        ...p,
+        pageLemmas: {
+          wordLemmas,
+          wordForms: [...wordForms],
+          properForms: [...properForms],
+          ocrErrorForms: [],
+          foreignForms: [],
+          totalForms: [...totalForms],
+        },
+      };
+    });
+
+    const difficulty = bookDifficulty(withLemmas, 600, "en")!;
+    expect(difficulty.lemmas).not.toBeNull();
+    expect(difficulty.lemmas!.uniqueLemmas).toBeLessThan(difficulty.uniqueWords);
+    expect(difficulty.lemmas!.uniqueAtCommonLength!).toBeLessThan(difficulty.uniqueAtCommonLength!);
+    expect(difficulty.lemmas!.distinctInRandomWords!).toBeLessThan(difficulty.distinctInRandomWords!);
+    expect(difficulty.lemmas!.formsPerLemma!).toBeGreaterThan(1);
+    expect(difficulty.lemmas!.properNounShare).toBeGreaterThan(0);
+    expect(difficulty.lemmas!.ocrNoiseShare).toBe(0);
   });
 });

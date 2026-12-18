@@ -5,9 +5,16 @@
  */
 
 import type { Doc } from "./_generated/dataModel";
+import { computeBreakdownFromPageLemmas, type PageLemmaData } from "./lemmaCore";
 import { averageReadability, computeBookEstimate } from "./stats";
 import { countWords } from "./textAnalysis";
-import { computeVocabularyStats, growthCurveAt, vocabularyTokens, type GrowthCurve } from "./vocabulary";
+import {
+  CALIBRATED_LOG_SD_LEMMAS,
+  computeVocabularyStats,
+  growthCurveAt,
+  vocabularyTokens,
+  type GrowthCurve,
+} from "./vocabulary";
 
 // Every book is compared at this many running words; books shorter than it aren't measured there
 export const COMMON_LENGTH = 50_000;
@@ -70,6 +77,7 @@ export interface ComparisonPage {
   wordCount: number;
   extractedText: string;
   readability?: Doc<"pages">["readability"];
+  pageLemmas?: PageLemmaData;
 }
 
 /** A book's difficulty measures, or null until it has a word estimate and enough text pages for vocabulary. */
@@ -85,6 +93,48 @@ export function bookDifficulty(pages: ComparisonPage[], totalPages: number | und
   const { curve } = vocabulary;
   const reachesCommonLength = estimate.totalWords >= COMMON_LENGTH;
   const readability = language === "en" ? averageReadability(pages.flatMap((p) => (p.readability ? [p.readability] : []))) : null;
+
+  // Lemma difficulty measures when every text-bearing page has materialized lemmas
+  let lemmas = null;
+  if (textPages.every((p) => p.pageLemmas !== undefined)) {
+    const lemmaVocab = computeVocabularyStats(
+      pages.map((p) => p.extractedText),
+      totalPages,
+      estimate.totalWords,
+      {
+        tokenize: (_, i) => pages[i].pageLemmas?.wordLemmas ?? [],
+        calibratedLogSd: CALIBRATED_LOG_SD_LEMMAS,
+      }
+    );
+    if (lemmaVocab !== null && lemmaVocab.projection !== null) {
+      const lemmaTextPages = pages.filter((p) => (p.pageLemmas?.wordLemmas.length ?? 0) > 0);
+      const lemmaWordsPerSampledPage =
+        lemmaTextPages.reduce((sum, p) => sum + countWords(p.extractedText), 0) / lemmaTextPages.length;
+      const breakdown = computeBreakdownFromPageLemmas(lemmaTextPages.map((p) => p.pageLemmas!));
+      lemmas = {
+        uniqueLemmas: lemmaVocab.projection.uniqueWords,
+        uniqueLemmasLow: lemmaVocab.projection.low,
+        uniqueLemmasHigh: lemmaVocab.projection.high,
+        uniqueShare: lemmaVocab.projection.uniqueWords / estimate.totalWords,
+        uniqueAtCommonLength: reachesCommonLength ? formsAfter(lemmaVocab.curve, lemmaWordsPerSampledPage, COMMON_LENGTH) : null,
+        newPerThousandAtCommonLength: reachesCommonLength
+          ? newFormsPerThousand(lemmaVocab.curve, lemmaWordsPerSampledPage, COMMON_LENGTH)
+          : null,
+        newPerThousandAtEnd: newFormsPerThousand(lemmaVocab.curve, lemmaWordsPerSampledPage, estimate.totalWords),
+        distinctInRandomWords: distinctInRandomWords(
+          lemmaTextPages.flatMap((p) => p.pageLemmas!.wordLemmas),
+          RANDOM_WORDS
+        ),
+        formsPerLemma: breakdown.formsPerLemma,
+        properNounShare: breakdown.properNounShare,
+        ocrNoiseShare: breakdown.ocrNoiseShare,
+        curve: lemmaVocab.curve,
+        wordsPerSampledPage: lemmaWordsPerSampledPage,
+        sampledWords: Math.round(lemmaTextPages.length * lemmaWordsPerSampledPage),
+        sampledPages: lemmaTextPages.length,
+      };
+    }
+  }
 
   return {
     // The whole-book numbers rest on the word estimate: hand-picked pages alone read high
@@ -108,6 +158,7 @@ export function bookDifficulty(pages: ComparisonPage[], totalPages: number | und
     wordsPerSampledPage,
     sampledWords: Math.round(textPages.length * wordsPerSampledPage),
     sampledPages: textPages.length,
+    lemmas,
   };
 }
 

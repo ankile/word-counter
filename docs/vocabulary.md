@@ -81,8 +81,38 @@ comparison therefore reads each book at the same point:
   projected. Samples under 1,000 words have no value.
 - **Flesch–Kincaid grade**, for English books.
 
-The charts put every book on shared axes of words read: cumulative forms (solid over the photographed text, dashed
-where projected to the book's estimated length) and new forms per 1,000 words on log axes. A book whose estimate rests
-on hand-picked pages only gets a hollow end point, because its whole-book numbers read high. Words are counted as
-written forms; `docs/lemma-vocabulary-plan.md` plans counting lemmas instead.
+The charts put every book on shared axes of words read: cumulative forms or lemmas (solid over the photographed text,
+dashed where projected to the book's estimated length) and new words per 1,000 words on log axes. A book whose estimate
+rests on hand-picked pages only gets a hollow end point, because its whole-book numbers read high.
+
+## Lemmatized vocabulary (real unique words)
+
+Counting raw word forms splits inflections (*walk, walked, walking*), mixes proper nouns into vocabulary difficulty,
+and lets line-break hyphens (`environmen-talists` → `environmen`, `talists`) and OCR misreads inflate the rare tail.
+
+The lemma pipeline (`convex/lemmaCore.ts`, `convex/lemmas.ts`, `convex/lemmasAction.ts`) runs the same rarefaction
+and log-quadratic growth-curve math over normalized dictionary headwords:
+
+1. **Tokenization (`lemmaTokens`).** Keeps intra-word hyphens and apostrophes intact so line-break splits and
+   contractions reach the lemmatizer unbroken, while recording mid-sentence capitalization and short context snippets.
+2. **Pass 1 + shared language cache (`lemmaForms`).** Uncached forms are labelled in batches with `claude-haiku-5-5`
+   (structured JSON output, strict 1-to-1 validation with retry on missing forms) into `{ kind, lemmas, corrected?,
+   ambiguous, alternatives }`. Entries are cached per `(language, form, LEMMATIZER_VERSION)` so subsequent books in the
+   same language reuse prior forms.
+   - `word`: counted in lemma vocabulary and difficulty measures (contractions and OCR em-dash joins split into their
+     component lemmas; line-break splits rejoin to one lemma).
+   - `proper`, `foreign`, `number`: excluded from difficulty measures and reported separately.
+   - `ocr_error`: recoverable typos fold into their corrected word's lemma while still counting toward OCR-noise share;
+     unrecoverable edge-bleed fragments drop out completely.
+3. **Pass 2 in-context disambiguation.** Forms flagged `ambiguous`, plus cached `word` forms appearing capitalized
+   mid-sentence in a book, are disambiguated per occurrence in sentence context and stored sparsely in
+   `pages.lemmaOverrides`.
+4. **Materialized `pageLemmas` + deterministic cross-check.** Each page's resolved lemma stream and form-kind sets are
+   stored in `pageLemmas` so book and comparison queries run in O(pages). For English, newly labelled single words are
+   cross-checked against `wink-lemmatizer` and disagreements are logged in `lemmaRuns`.
+5. **Recalibrated 95% range.** Re-running the 10-novel Gutenberg validation on lemmatized text (`--lemmas`) showed
+   slightly wider tail variance at larger samples (`0.74–0.80` vs `0.67–0.72`), so lemma projections use
+   `CALIBRATED_LOG_SD_LEMMAS = 0.80` (bias ×0.94–0.98, 93–98% coverage across `n = 4..50`).
+6. **Running locally with a Claude subscription.** When `ANTHROPIC_API_KEY` is not set in Convex, backfill or update
+   books via the local `claude` CLI using `npm run lemmatize` (dev) or `npm run lemmatize -- --prod`.
 

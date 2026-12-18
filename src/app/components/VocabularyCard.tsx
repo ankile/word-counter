@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { LemmaBreakdown } from "../../../convex/lemmaCore";
+import type { LemmaStatus } from "../../../convex/validators";
 import {
   growthCurveAt,
   growthCurveMarginal,
@@ -17,6 +19,11 @@ const HEIGHT = 220;
 const MARGIN = { top: 16, right: 16, bottom: 36, left: 52 };
 
 type Scale = "log" | "linear";
+type MetricMode = "lemmas" | "forms";
+
+export type LemmaVocabularyStats = VocabularyStats & {
+  breakdown: LemmaBreakdown;
+};
 
 const fmt = (x: number) => Math.round(x).toLocaleString();
 const pct = (x: number) => (x < 1 ? x.toFixed(2) : x.toFixed(1));
@@ -279,15 +286,15 @@ const SOURCES = [
   { label: "Validation on 10 novels", href: "https://github.com/ankile/word-counter/blob/main/docs/vocabulary.md" },
 ];
 
-function ModelExplainer() {
+function ModelExplainer({ mode }: { mode: MetricMode }) {
   return (
     <details className="mt-1 text-sm group">
       <summary className="cursor-pointer text-xs font-medium text-brand-600 select-none">How is this estimated?</summary>
       <div className="mt-2 space-y-2 text-xs text-stone-600 leading-relaxed">
         <p>
           <span className="font-medium text-stone-900">Growth curve.</span> For every k, we compute the expected
-          number of distinct words in k of your pages taken in random order (rarefaction), so the curve doesn&apos;t
-          depend on the order you scanned in.
+          number of distinct {mode === "lemmas" ? "lemmas" : "words"} in k of your pages taken in random order
+          (rarefaction), so the curve doesn&apos;t depend on the order you scanned in.
         </p>
         <p>
           <span className="font-medium text-stone-900">Model.</span> Vocabulary grows roughly as a power of text
@@ -297,14 +304,23 @@ function ModelExplainer() {
         </p>
         <p>
           <span className="font-medium text-stone-900">How well it works.</span> On 10 full public-domain novels,
-          plain Heaps&apos; law overestimated whole-book vocabulary by 1.6–1.9×; this curve was within ±3% on average,
-          with a typical error of about ±22% from 10 pages and ±13% from 30. The 95% range is calibrated on those
-          novels and contained the true count 94–98% of the time.
+          plain Heaps&apos; law overestimated whole-book vocabulary by 1.6–1.9×; this curve was within ±3% on average.
+          The 95% range is calibrated on those novels ({mode === "lemmas" ? "93–98%" : "94–98%"} coverage across 4–50 pages).
         </p>
         <p>
-          <span className="font-medium text-stone-900">Caveats.</span> A word is a distinct lowercase word form
-          (&ldquo;run&rdquo; and &ldquo;running&rdquo; count separately); OCR errors add a few. Pages spread through
-          the book work better than consecutive ones, which share names and topics and run about 5% low.
+          <span className="font-medium text-stone-900">What counts as a word.</span>{" "}
+          {mode === "lemmas" ? (
+            <>
+              Words are normalized to dictionary headwords (lemmas), so &ldquo;walk&rdquo;, &ldquo;walked&rdquo; and
+              &ldquo;walking&rdquo; count once, line-break hyphens are rejoined, and ambiguous forms are disambiguated
+              in context. Proper nouns, foreign words and OCR misreads are separated out and reported in the breakdown.
+            </>
+          ) : (
+            <>
+              A word form is a distinct lowercase string (&ldquo;run&rdquo; and &ldquo;running&rdquo; count separately);
+              proper nouns and OCR errors add extra forms.
+            </>
+          )}
         </p>
         <ul className="flex flex-wrap gap-x-3 gap-y-1 pt-1">
           {SOURCES.map((source) => (
@@ -320,14 +336,37 @@ function ModelExplainer() {
   );
 }
 
-export function VocabularyCard({ stats, processedPages, textPages, totalPages }: {
-  stats: VocabularyStats | null; processedPages: number; textPages: number; totalPages: number | undefined;
+export function VocabularyCard({
+  stats,
+  lemmaStats,
+  lemmaStatus,
+  lemmasStale,
+  onRecomputeLemmas,
+  processedPages,
+  textPages,
+  totalPages,
+}: {
+  stats: VocabularyStats | null;
+  lemmaStats?: LemmaVocabularyStats | null;
+  lemmaStatus?: LemmaStatus | null;
+  lemmasStale?: boolean;
+  onRecomputeLemmas?: () => void;
+  processedPages: number;
+  textPages: number;
+  totalPages: number | undefined;
 }) {
+  const [selectedMode, setSelectedMode] = useState<MetricMode>("lemmas");
   const [cumulativeScale, setCumulativeScale] = useState<Scale>("linear");
   const [marginalScale, setMarginalScale] = useState<Scale>("log");
   const [hoverPage, setHoverPage] = useState<number | null>(null);
 
-  if (!stats) {
+  const hasLemmas = Boolean(lemmaStats);
+  const mode: MetricMode = hasLemmas ? selectedMode : "forms";
+  const activeStats = mode === "lemmas" && lemmaStats ? lemmaStats : stats;
+  const unitPlural = mode === "lemmas" ? "lemmas" : hasLemmas ? "word forms" : "words";
+  const unitShort = mode === "lemmas" ? "lemmas" : hasLemmas ? "forms" : "words";
+
+  if (!activeStats) {
     return (
       <div className="bg-white rounded-xl border border-stone-200 p-5">
         <h3 className="font-display text-lg font-semibold text-stone-900">Unique words</h3>
@@ -340,24 +379,54 @@ export function VocabularyCard({ stats, processedPages, textPages, totalPages }:
     );
   }
 
-  const { projection, curve, fitQuality: quality } = stats;
-  const n = stats.sampledPages;
+  const { projection, curve, fitQuality: quality } = activeStats;
+  const n = activeStats.sampledPages;
   // The curve is read off at the sampled pages' worth of text in the book, which is the page count unless the sample
   // runs fuller or emptier than the book's average page
   const lastPage = projection?.pages ?? n;
   const phase = (page: number) => (page > n ? "projected" : "fitted");
-  const sampledAt = (page: number) => stats.rarefied[page - 1];
+  const sampledAt = (page: number) => activeStats.rarefied[page - 1];
+  const breakdown = lemmaStats?.breakdown ?? null;
 
   return (
     <div className="bg-white rounded-xl border border-stone-200 p-5">
-      <h3 className="font-display text-lg font-semibold text-stone-900">Unique words</h3>
-      <ModelExplainer />
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-display text-lg font-semibold text-stone-900">Unique words</h3>
+        <div className="flex items-center gap-2">
+          {hasLemmas && (
+            <div className="flex rounded-md border border-stone-200 p-0.5 text-xs shrink-0" role="group" aria-label="Vocabulary unit">
+              {(["lemmas", "forms"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setSelectedMode(m)}
+                  aria-pressed={mode === m}
+                  className={`px-2.5 min-h-8 rounded font-medium ${mode === m ? "bg-stone-100 text-stone-900" : "text-stone-500"}`}
+                >
+                  {m === "lemmas" ? "Lemmas" : "Word forms"}
+                </button>
+              ))}
+            </div>
+          )}
+          {(lemmaStatus === "pending" || lemmaStatus === "processing") && (
+            <span className="text-xs text-stone-500">Normalizing words…</span>
+          )}
+          {!hasLemmas && lemmasStale && onRecomputeLemmas && lemmaStatus !== "pending" && lemmaStatus !== "processing" && (
+            <button
+              onClick={onRecomputeLemmas}
+              className="px-2.5 min-h-8 rounded border border-stone-200 text-xs font-medium text-brand-600 hover:bg-stone-50"
+            >
+              Count lemmas
+            </button>
+          )}
+        </div>
+      </header>
+      <ModelExplainer mode={mode} />
       {projection ? (
         <div className="mt-2">
           <div className="font-display text-4xl font-semibold text-stone-900">≈{projection.uniqueWords.toLocaleString()}</div>
           <div className="text-sm text-stone-500 mt-1">
-            95% range {projection.low.toLocaleString()}–{projection.high.toLocaleString()} across all{" "}
-            {projection.totalPages.toLocaleString()} pages
+            95% range {projection.low.toLocaleString()}–{projection.high.toLocaleString()}
+            {hasLemmas ? ` ${unitPlural}` : ""} across all {projection.totalPages.toLocaleString()} pages
           </div>
           {projection.pages !== projection.totalPages && (
             <div className="text-xs text-stone-500 mt-1">
@@ -373,10 +442,53 @@ export function VocabularyCard({ stats, processedPages, textPages, totalPages }:
       )}
       <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-sm">
         <span>
-          <span className="font-semibold text-stone-900">{stats.seenUniqueWords.toLocaleString()}</span>{" "}
-          <span className="text-stone-500">seen in {n} pages containing text</span>
+          <span className="font-semibold text-stone-900">{activeStats.seenUniqueWords.toLocaleString()}</span>{" "}
+          <span className="text-stone-500">
+            {unitPlural} seen in {n} pages containing text
+          </span>
         </span>
+        {mode === "lemmas" && stats?.projection && (
+          <span>
+            <span className="font-semibold text-stone-900">≈{stats.projection.uniqueWords.toLocaleString()}</span>{" "}
+            <span className="text-stone-500">raw word forms</span>
+          </span>
+        )}
       </div>
+
+      {breakdown && (
+        <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 rounded-lg bg-stone-50 px-3.5 py-3 text-xs">
+          <div>
+            <dt className="text-stone-500">Word forms seen</dt>
+            <dd className="font-semibold text-stone-900 tabular-nums mt-0.5">
+              {breakdown.seenForms.toLocaleString()}
+              {breakdown.formsPerLemma !== null && (
+                <span className="font-normal text-stone-500"> ({breakdown.formsPerLemma.toFixed(2)}× / lemma)</span>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-stone-500">Proper nouns</dt>
+            <dd className="font-semibold text-stone-900 tabular-nums mt-0.5">
+              {breakdown.properNounCount.toLocaleString()}{" "}
+              <span className="font-normal text-stone-500">({(breakdown.properNounShare * 100).toFixed(1)}%)</span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-stone-500">OCR noise</dt>
+            <dd className="font-semibold text-stone-900 tabular-nums mt-0.5">
+              {breakdown.ocrNoiseCount.toLocaleString()}{" "}
+              <span className="font-normal text-stone-500">({(breakdown.ocrNoiseShare * 100).toFixed(1)}%)</span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-stone-500">Foreign types</dt>
+            <dd className="font-semibold text-stone-900 tabular-nums mt-0.5">
+              {breakdown.foreignCount.toLocaleString()}{" "}
+              <span className="font-normal text-stone-500">({(breakdown.foreignShare * 100).toFixed(1)}%)</span>
+            </dd>
+          </div>
+        </dl>
+      )}
 
       <div className="mt-5 mb-2">
         <p className="text-xs text-stone-500 mb-2">The horizontal axis measures amounts of sampled text, averaged across page order. It does not show printed page numbers.</p>
@@ -406,12 +518,12 @@ export function VocabularyCard({ stats, processedPages, textPages, totalPages }:
 
       <div className="space-y-5">
         <CurveChart
-          label="Unique words so far"
+          label={`Unique ${unitPlural} so far`}
           lastPage={lastPage}
           sampledPages={n}
           scale={cumulativeScale}
           onScaleChange={setCumulativeScale}
-          sampled={stats.rarefied.map((p) => ({ page: p.page, value: p.cumulative }))}
+          sampled={activeStats.rarefied.map((p) => ({ page: p.page, value: p.cumulative }))}
           curve={(page) => growthCurveAt(curve, page)}
           whisker={projection ? { low: projection.low, high: projection.high } : undefined}
           endLabel={projection ? `≈${projection.uniqueWords.toLocaleString()}` : undefined}
@@ -419,7 +531,7 @@ export function VocabularyCard({ stats, processedPages, textPages, totalPages }:
           onHover={setHoverPage}
           tooltip={(page) => (
             <>
-              <TooltipRow value={fmt(growthCurveAt(curve, page))} label={`unique words (${phase(page)})`} />
+              <TooltipRow value={fmt(growthCurveAt(curve, page))} label={`unique ${unitPlural} (${phase(page)})`} />
               {sampledAt(page) && <TooltipRow value={fmt(sampledAt(page).cumulative)} label="sampled" />}
               {page === lastPage && projection && (
                 <TooltipRow value={`${fmt(projection.low)}–${fmt(projection.high)}`} label="95% range" />
@@ -428,21 +540,21 @@ export function VocabularyCard({ stats, processedPages, textPages, totalPages }:
           )}
         />
         <CurveChart
-          label="New unique words per page"
+          label={`New unique ${unitPlural} per page`}
           lastPage={lastPage}
           sampledPages={n}
           scale={marginalScale}
           onScaleChange={setMarginalScale}
-          sampled={stats.rarefied.map((p) => ({ page: p.page, value: p.marginal }))}
+          sampled={activeStats.rarefied.map((p) => ({ page: p.page, value: p.marginal }))}
           curve={(page) => growthCurveMarginal(curve, page)}
           endLabel={
-            projection ? `≈${fmtRate(growthCurveMarginal(curve, lastPage))} new words / page equiv.` : undefined
+            projection ? `≈${fmtRate(growthCurveMarginal(curve, lastPage))} new ${unitShort} / page equiv.` : undefined
           }
           hoverPage={hoverPage}
           onHover={setHoverPage}
           tooltip={(page) => (
             <>
-              <TooltipRow value={`+${growthCurveMarginal(curve, page).toFixed(1)}`} label={`new words (${phase(page)})`} />
+              <TooltipRow value={`+${growthCurveMarginal(curve, page).toFixed(1)}`} label={`new ${unitShort} (${phase(page)})`} />
               {sampledAt(page) && <TooltipRow value={`+${sampledAt(page).marginal}`} label="sampled" />}
             </>
           )}
@@ -459,7 +571,7 @@ export function VocabularyCard({ stats, processedPages, textPages, totalPages }:
         <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
           <div>
             <dt className="text-xs text-stone-500">Growth exponent</dt>
-            <dd className="font-semibold text-stone-900 tabular-nums">{stats.growthExponent.toFixed(2)}</dd>
+            <dd className="font-semibold text-stone-900 tabular-nums">{activeStats.growthExponent.toFixed(2)}</dd>
           </div>
           <div>
             <dt className="text-xs text-stone-500">R² (log-log)</dt>
@@ -498,13 +610,13 @@ export function VocabularyCard({ stats, processedPages, textPages, totalPages }:
           <thead className="text-stone-500">
             <tr>
               <th className="text-left font-medium py-1">Page equivalents</th>
-              <th className="text-right font-medium py-1">New words</th>
-              <th className="text-right font-medium py-1">Unique words</th>
+              <th className="text-right font-medium py-1">New {unitShort}</th>
+              <th className="text-right font-medium py-1">Unique {unitShort}</th>
               <th className="text-right font-medium py-1">Fitted</th>
             </tr>
           </thead>
           <tbody className="text-stone-700">
-            {stats.rarefied.map((p) => (
+            {activeStats.rarefied.map((p) => (
               <tr key={p.page} className="border-t border-stone-100">
                 <td className="py-1">{p.page}</td>
                 <td className="text-right py-1">+{p.marginal}</td>

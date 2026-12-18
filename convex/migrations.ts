@@ -4,8 +4,11 @@
 
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
-import { queueOcr } from "./pages";
+import { LEMMATIZER_VERSION } from "./lemmaCore";
+import { pageLemmasForBook, queueBookLemmas } from "./lemmas";
+import { pagesForBook, queueOcr } from "./pages";
 import { COUNTING_VERSION } from "./textAnalysis";
+import { MIN_VOCABULARY_PAGES } from "./vocabulary";
 
 /**
  * Fields a page from before random sampling gets: every one of them was picked by hand, and is left to the automatic
@@ -69,6 +72,30 @@ export const reprocessStalePages = internalMutation({
       if (page.status === "done" && page.countingVersion !== COUNTING_VERSION) {
         await ctx.db.patch("pages", page._id, { status: "pending" });
         await queueOcr(ctx, (await ctx.db.get("books", page.bookId))!, page);
+        queued++;
+      }
+    }
+    return queued;
+  },
+});
+
+/** Re-run lemmatization on every book whose lemmas are missing or from an older LEMMATIZER_VERSION. */
+export const relemmatizeStaleBooks = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    let queued = 0;
+    for (const book of await ctx.db.query("books").collect()) {
+      const done = (await pagesForBook(ctx, book._id)).filter(
+        (p) => p.status === "done" && (p.extractedText?.trim().length ?? 0) > 0
+      );
+      if (done.length < MIN_VOCABULARY_PAGES) continue;
+      const existing = await pageLemmasForBook(ctx, book._id);
+      const stale =
+        book.lemmatizerVersion !== LEMMATIZER_VERSION ||
+        book.lemmaStatus !== "done" ||
+        done.some((p) => !existing.has(p._id));
+      if (stale) {
+        await queueBookLemmas(ctx, book._id, true);
         queued++;
       }
     }
