@@ -61,20 +61,32 @@ function convexRun(fnName, argsObj) {
   const cmdArgs = ["convex", "run"];
   if (isProd) cmdArgs.push("--prod");
   cmdArgs.push(fnName, JSON.stringify(argsObj));
-  const raw = execFileSync("npx", cmdArgs, { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
-  const cleaned = raw
-    .split("\n")
-    .filter((line) => !line.startsWith("[CONVEX"))
-    .join("\n")
-    .trim();
-  return cleaned ? JSON.parse(cleaned) : null;
+  const env = { ...process.env, NODE_OPTIONS: "--dns-result-order=ipv4first" };
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const raw = execFileSync("npx", cmdArgs, { encoding: "utf8", maxBuffer: 50 * 1024 * 1024, env });
+      const cleaned = raw
+        .split("\n")
+        .filter((line) => !line.startsWith("[CONVEX"))
+        .join("\n")
+        .trim();
+      return cleaned ? JSON.parse(cleaned) : null;
+    } catch (err) {
+      lastErr = err;
+      if (!String(err.stderr ?? err.message).includes("fetch failed") || attempt === 2) throw err;
+    }
+  }
+  throw lastErr;
 }
 
-function callClaudeCli(systemPrompt, userPrompt, schema) {
+function callClaudeCli(systemPrompt, userPrompt, schema, overrides = {}) {
+  const useModel = overrides.model ?? model;
+  const useEffort = "effort" in overrides ? overrides.effort : effort;
   return new Promise((resolve, reject) => {
     const args = [
       "-p",
-      "--model", model,
+      "--model", useModel,
       "--tools", "",
       "--no-session-persistence",
       "--disable-slash-commands",
@@ -82,21 +94,29 @@ function callClaudeCli(systemPrompt, userPrompt, schema) {
       "--json-schema", JSON.stringify(schema),
       "--system-prompt", systemPrompt,
     ];
-    if (effort) args.push("--effort", effort);
+    if (useEffort) args.push("--effort", useEffort);
     const child = spawn("claude", args, { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     child.on("close", (code) => {
-      if (code !== 0) {
-        return reject(new Error(`claude (${model}) exited ${code}: ${stderr || stdout.slice(0, 400)}`));
+      let parsed = null;
+      if (stdout.trim().startsWith("{")) {
+        parsed = JSON.parse(stdout);
       }
-      const parsed = JSON.parse(stdout);
-      if (parsed.is_error || parsed.subtype !== "success" || !parsed.structured_output) {
+      if (parsed?.stop_reason === "refusal") {
+        const err = new Error(`claude (${useModel}) refused batch`);
+        err.refusal = true;
+        return reject(err);
+      }
+      if (code !== 0) {
+        return reject(new Error(`claude (${useModel}) exited ${code}: ${stderr || stdout.slice(0, 400)}`));
+      }
+      if (!parsed || parsed.is_error || parsed.subtype !== "success" || !parsed.structured_output) {
         return reject(
           new Error(
-            `claude (${model}) failed: subtype=${parsed.subtype} is_error=${parsed.is_error} stop=${parsed.stop_reason} result=${String(parsed.result ?? "").slice(0, 300)}`
+            `claude (${useModel}) failed: subtype=${parsed?.subtype} is_error=${parsed?.is_error} stop=${parsed?.stop_reason} result=${String(parsed?.result ?? "").slice(0, 300)}`
           )
         );
       }
@@ -104,6 +124,24 @@ function callClaudeCli(systemPrompt, userPrompt, schema) {
     });
     child.stdin.write(userPrompt);
     child.stdin.end();
+  });
+}
+
+async function callWithRefusalFallback(systemPrompt, buildPrompt, schema) {
+  return await callClaudeCli(systemPrompt, buildPrompt(true), schema).catch(async (err) => {
+    if (!err.refusal) throw err;
+    console.log("    refusal on primary model; retrying with claude-opus-5-5 (low)...");
+    return await callClaudeCli(systemPrompt, buildPrompt(true), schema, {
+      model: "claude-opus-5-5",
+      effort: "low",
+    }).catch(async (err2) => {
+      if (!err2.refusal) throw err2;
+      console.log("    refusal persisted with snippets; retrying without context snippets...");
+      return await callClaudeCli(systemPrompt, buildPrompt(false), schema, {
+        model: "claude-opus-5-5",
+        effort: "low",
+      });
+    });
   });
 }
 
@@ -125,7 +163,15 @@ async function runPass1Batch(language, forms) {
   let pending = forms;
   const collected = new Map();
   for (let attempt = 0; attempt <= MAX_RETRIES && pending.length > 0; attempt++) {
-    const res = await callClaudeCli(PASS1_SYSTEM_PROMPT, buildPass1UserPrompt(language, pending), PASS1_SCHEMA);
+    const res = await callWithRefusalFallback(
+      PASS1_SYSTEM_PROMPT,
+      (withSnippets) =>
+        buildPass1UserPrompt(
+          language,
+          withSnippets ? pending : pending.map((f) => ({ ...f, snippets: [] }))
+        ),
+      PASS1_SCHEMA
+    );
     const { entries, missing, extra } = validatePass1Response(
       pending.map((f) => f.form),
       res.items
@@ -149,7 +195,15 @@ async function runPass2Batch(language, candidates) {
   let pending = candidates;
   const collected = new Map();
   for (let attempt = 0; attempt <= MAX_RETRIES && pending.length > 0; attempt++) {
-    const res = await callClaudeCli(PASS2_SYSTEM_PROMPT, buildPass2UserPrompt(language, pending), PASS2_SCHEMA);
+    const res = await callWithRefusalFallback(
+      PASS2_SYSTEM_PROMPT,
+      (withSnippets) =>
+        buildPass2UserPrompt(
+          language,
+          withSnippets ? pending : pending.map((c) => ({ ...c, sentence: c.raw }))
+        ),
+      PASS2_SCHEMA
+    );
     const { resolutions, missing } = validatePass2Response(
       pending.map((c) => c.id),
       res.items
