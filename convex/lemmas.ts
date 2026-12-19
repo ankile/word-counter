@@ -76,34 +76,22 @@ export const getBookForLemmas = internalQuery({
 export const listBooksForLemmatization = internalQuery({
   args: { onlyStale: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
-    // Group done pages once instead of querying pages per book across the whole library
-    const allPages = await ctx.db.query("pages").collect();
-    const pagesByBook = new Map<Id<"books">, typeof allPages>();
-    for (const page of allPages) {
-      if (page.status !== "done" || (page.extractedText?.trim().length ?? 0) === 0) continue;
-      const list = pagesByBook.get(page.bookId) ?? [];
-      list.push(page);
-      pagesByBook.set(page.bookId, list);
-    }
-
-    const eligible = [...pagesByBook.entries()].filter(([, pages]) => pages.length >= MIN_VOCABULARY_PAGES);
+    const books = await ctx.db.query("books").collect();
+    // Probe at most MIN_VOCABULARY_PAGES pages per book so we don't deserialize all OCR boundingBoxes at once
     const rows = await Promise.all(
-      eligible.map(async ([bookId, pages]) => {
-        const [book, existing] = await Promise.all([
-          ctx.db.get("books", bookId),
-          pageLemmasForBook(ctx, bookId),
-        ]);
-        if (!book) return null;
-        const stale =
-          book.lemmatizerVersion !== LEMMATIZER_VERSION ||
-          book.lemmaStatus !== "done" ||
-          pages.some((p) => !existing.has(p._id));
+      books.map(async (book) => {
+        const sample = await ctx.db
+          .query("pages")
+          .withIndex("by_book_and_page_number", (q) => q.eq("bookId", book._id))
+          .take(MIN_VOCABULARY_PAGES);
+        if (sample.length < MIN_VOCABULARY_PAGES) return null;
+        const stale = book.lemmatizerVersion !== LEMMATIZER_VERSION || book.lemmaStatus !== "done";
         if (args.onlyStale && !stale) return null;
         return {
           bookId: book._id,
           title: book.title,
-          language: resolveLanguage(book, pages) || "en",
-          donePages: pages.length,
+          language: resolveLanguage(book, sample) || "en",
+          donePages: sample.length,
           stale,
           lemmaStatus: book.lemmaStatus ?? null,
         };
