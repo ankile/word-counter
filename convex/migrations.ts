@@ -6,7 +6,7 @@ import type { Doc } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import { LEMMATIZER_VERSION } from "./lemmaCore";
 import { pageLemmasForBook, queueBookLemmas } from "./lemmas";
-import { pagesForBook, queueOcr } from "./pages";
+import { queueOcr } from "./pages";
 import { COUNTING_VERSION } from "./textAnalysis";
 import { MIN_VOCABULARY_PAGES } from "./vocabulary";
 
@@ -83,19 +83,26 @@ export const reprocessStalePages = internalMutation({
 export const relemmatizeStaleBooks = internalMutation({
   args: {},
   handler: async (ctx) => {
+    const allPages = await ctx.db.query("pages").collect();
+    const pagesByBook = new Map<Doc<"books">["_id"], Doc<"pages">[]>();
+    for (const page of allPages) {
+      if (page.status !== "done" || (page.extractedText?.trim().length ?? 0) === 0) continue;
+      const list = pagesByBook.get(page.bookId) ?? [];
+      list.push(page);
+      pagesByBook.set(page.bookId, list);
+    }
     let queued = 0;
-    for (const book of await ctx.db.query("books").collect()) {
-      const done = (await pagesForBook(ctx, book._id)).filter(
-        (p) => p.status === "done" && (p.extractedText?.trim().length ?? 0) > 0
-      );
+    for (const [bookId, done] of pagesByBook) {
       if (done.length < MIN_VOCABULARY_PAGES) continue;
-      const existing = await pageLemmasForBook(ctx, book._id);
+      const book = await ctx.db.get("books", bookId);
+      if (!book) continue;
+      const existing = await pageLemmasForBook(ctx, bookId);
       const stale =
         book.lemmatizerVersion !== LEMMATIZER_VERSION ||
         book.lemmaStatus !== "done" ||
         done.some((p) => !existing.has(p._id));
       if (stale) {
-        await queueBookLemmas(ctx, book._id, true);
+        await queueBookLemmas(ctx, bookId, true);
         queued++;
       }
     }

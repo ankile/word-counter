@@ -76,29 +76,40 @@ export const getBookForLemmas = internalQuery({
 export const listBooksForLemmatization = internalQuery({
   args: { onlyStale: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
-    const books = await ctx.db.query("books").collect();
-    const out = [];
-    for (const book of books) {
-      const pages = (await pagesForBook(ctx, book._id)).filter(
-        (p) => p.status === "done" && (p.extractedText?.trim().length ?? 0) > 0
-      );
-      if (pages.length < MIN_VOCABULARY_PAGES) continue;
-      const existing = await pageLemmasForBook(ctx, book._id);
-      const stale =
-        book.lemmatizerVersion !== LEMMATIZER_VERSION ||
-        book.lemmaStatus !== "done" ||
-        pages.some((p) => !existing.has(p._id));
-      if (args.onlyStale && !stale) continue;
-      out.push({
-        bookId: book._id,
-        title: book.title,
-        language: resolveLanguage(book, pages) || "en",
-        donePages: pages.length,
-        stale,
-        lemmaStatus: book.lemmaStatus ?? null,
-      });
+    // Group done pages once instead of querying pages per book across the whole library
+    const allPages = await ctx.db.query("pages").collect();
+    const pagesByBook = new Map<Id<"books">, typeof allPages>();
+    for (const page of allPages) {
+      if (page.status !== "done" || (page.extractedText?.trim().length ?? 0) === 0) continue;
+      const list = pagesByBook.get(page.bookId) ?? [];
+      list.push(page);
+      pagesByBook.set(page.bookId, list);
     }
-    return out;
+
+    const eligible = [...pagesByBook.entries()].filter(([, pages]) => pages.length >= MIN_VOCABULARY_PAGES);
+    const rows = await Promise.all(
+      eligible.map(async ([bookId, pages]) => {
+        const [book, existing] = await Promise.all([
+          ctx.db.get("books", bookId),
+          pageLemmasForBook(ctx, bookId),
+        ]);
+        if (!book) return null;
+        const stale =
+          book.lemmatizerVersion !== LEMMATIZER_VERSION ||
+          book.lemmaStatus !== "done" ||
+          pages.some((p) => !existing.has(p._id));
+        if (args.onlyStale && !stale) return null;
+        return {
+          bookId: book._id,
+          title: book.title,
+          language: resolveLanguage(book, pages) || "en",
+          donePages: pages.length,
+          stale,
+          lemmaStatus: book.lemmaStatus ?? null,
+        };
+      })
+    );
+    return rows.flatMap((r) => (r ? [r] : []));
   },
 });
 
