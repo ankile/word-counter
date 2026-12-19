@@ -18,6 +18,7 @@ import type * as lemmasAction from "../lemmasAction.js";
 import type * as migrations from "../migrations.js";
 import type * as ocr from "../ocr.js";
 import type * as ocrAction from "../ocrAction.js";
+import type * as ocrBleed from "../ocrBleed.js";
 import type * as pages from "../pages.js";
 import type * as publish from "../publish.js";
 import type * as sampling from "../sampling.js";
@@ -44,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   migrations: typeof migrations;
   ocr: typeof ocr;
   ocrAction: typeof ocrAction;
+  ocrBleed: typeof ocrBleed;
   pages: typeof pages;
   publish: typeof publish;
   sampling: typeof sampling;
