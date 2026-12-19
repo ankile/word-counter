@@ -19,9 +19,11 @@ export const list = query({
       .query("books")
       .withIndex("by_owner_and_tracker_book_id", (q) => q.eq("ownerId", ownerId))
       .collect();
-    const sorted = books.sort((a, b) => a._creationTime - b._creationTime);
+    const eligible = books
+      .filter((book) => book.processedCount >= MIN_VOCABULARY_PAGES)
+      .sort((a, b) => a._creationTime - b._creationTime);
     const results = await Promise.all(
-      sorted.map(async (book) => {
+      eligible.map(async (book) => {
         const pages = (await pagesForBook(ctx, book._id)).filter((p) => p.status === "done");
         if (pages.length < MIN_VOCABULARY_PAGES) return null;
         const pageLemmasMap = await pageLemmasForBook(ctx, book._id);

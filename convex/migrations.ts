@@ -2,11 +2,12 @@
  * Data migrations, run by hand: npx convex run [--prod] migrations:<name>
  */
 
-import type { Doc } from "./_generated/dataModel";
+import { v } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import { LEMMATIZER_VERSION } from "./lemmaCore";
-import { queueBookLemmas } from "./lemmas";
-import { queueOcr } from "./pages";
+import { pageLemmasForBook, queueBookLemmas } from "./lemmas";
+import { pagesForBook, queueOcr, summarizePages, syncBookPageSummary } from "./pages";
 import { COUNTING_VERSION } from "./textAnalysis";
 import { MIN_VOCABULARY_PAGES } from "./vocabulary";
 
@@ -68,12 +69,17 @@ export const reprocessStalePages = internalMutation({
   args: {},
   handler: async (ctx) => {
     let queued = 0;
+    const affectedBooks = new Set<Id<"books">>();
     for (const page of await ctx.db.query("pages").collect()) {
       if (page.status === "done" && page.countingVersion !== COUNTING_VERSION) {
         await ctx.db.patch("pages", page._id, { status: "pending" });
         await queueOcr(ctx, (await ctx.db.get("books", page.bookId))!, page);
+        affectedBooks.add(page.bookId);
         queued++;
       }
+    }
+    for (const bookId of affectedBooks) {
+      await syncBookPageSummary(ctx, bookId);
     }
     return queued;
   },
@@ -86,16 +92,49 @@ export const relemmatizeStaleBooks = internalMutation({
     const books = await ctx.db.query("books").collect();
     let queued = 0;
     for (const book of books) {
-      const sample = await ctx.db
-        .query("pages")
-        .withIndex("by_book_and_page_number", (q) => q.eq("bookId", book._id))
-        .take(MIN_VOCABULARY_PAGES);
-      if (sample.length < MIN_VOCABULARY_PAGES) continue;
-      if (book.lemmatizerVersion !== LEMMATIZER_VERSION || book.lemmaStatus !== "done") {
+      if (book.processedCount < MIN_VOCABULARY_PAGES) continue;
+      const done = (await pagesForBook(ctx, book._id)).filter(
+        (p) => p.status === "done" && (p.extractedText?.trim().length ?? 0) > 0
+      );
+      if (done.length < MIN_VOCABULARY_PAGES) continue;
+      const existing = await pageLemmasForBook(ctx, book._id);
+      const stale =
+        book.lemmatizerVersion !== LEMMATIZER_VERSION ||
+        book.lemmaStatus !== "done" ||
+        done.some((p) => !existing.has(p._id));
+      if (stale) {
         await queueBookLemmas(ctx, book._id, true);
         queued++;
       }
     }
     return queued;
+  },
+});
+
+/** Backfill cached page summary counts on `books` in batches. Idempotent. */
+export const backfillBookSummaries = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())), batchSize: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const batch = await ctx.db
+      .query("books")
+      .paginate({ cursor: args.cursor ?? null, numItems: args.batchSize ?? 50 });
+    let updated = 0;
+    for (const book of batch.page) {
+      const { pageCount, processedCount, totalWordCount } = summarizePages(await pagesForBook(ctx, book._id));
+      if (
+        book.pageCount !== pageCount ||
+        book.processedCount !== processedCount ||
+        book.totalWordCount !== totalWordCount
+      ) {
+        await ctx.db.patch("books", book._id, { pageCount, processedCount, totalWordCount });
+        updated++;
+      }
+    }
+    return {
+      updated,
+      scanned: batch.page.length,
+      isDone: batch.isDone,
+      continueCursor: batch.continueCursor,
+    };
   },
 });

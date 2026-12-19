@@ -38,6 +38,10 @@ export default defineSchema({
     growthSlots: v.optional(v.array(v.number())),
     // The last estimate sent to Book Tracker
     published: v.optional(v.object({ publishedAt: v.number(), measuredAt: v.string(), payload: wordEstimatePayload })),
+    // Cached page summary counts (kept in sync by syncBookPageSummary) so list/compare don't scan pages
+    pageCount: v.number(),
+    processedCount: v.number(),
+    totalWordCount: v.number(),
     // Lemmatization state for this book's sampled pages
     lemmaStatus: v.optional(lemmaStatus),
     lemmatizerVersion: v.optional(v.number()),
@@ -67,14 +71,23 @@ export default defineSchema({
     status: pageStatus,
     error: v.optional(v.string()),
     createdAt: v.number(),
-    // OCR bounding boxes for visualization
-    boundingBoxes: v.optional(v.array(boundingBox)),
+    // Whether pageBoundingBoxes holds OCR word boxes for this page
+    hasBoundingBoxes: v.boolean(),
     // English pages only
     readability: v.optional(readability),
     // Pass-2 in-context overrides for ambiguous tokens on this page
     lemmaOverrides: v.optional(v.array(lemmaOverride)),
     lemmaOverridesVersion: v.optional(v.number()),
   }).index("by_book_and_page_number", ["bookId", "pageNumber"]),
+
+  // OCR word bounding boxes kept off `pages` so list/compare/book queries don't deserialize ~50 KB/page of vertices
+  pageBoundingBoxes: defineTable({
+    bookId: v.id("books"),
+    pageId: v.id("pages"),
+    boxes: v.array(boundingBox),
+  })
+    .index("by_page", ["pageId"])
+    .index("by_book", ["bookId"]),
 
   // Language-level cache of Pass-1 lemmatizations, shared across all books in that language
   lemmaForms: defineTable({

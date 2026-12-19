@@ -153,6 +153,13 @@ test("photographed pages are OCR'd into word counts and a book estimate", async 
   await expect(photo).toBeHidden();
   await expect(thumbnail).toBeFocused();
 
+  // Bounding boxes load lazily when toggling the OCR overlay
+  const firstCard = pageCards(page).getByRole("article").first();
+  await firstCard.getByRole("button", { name: "Show OCR" }).click();
+  await expect(firstCard.locator("svg rect").first()).toBeVisible();
+  await firstCard.getByRole("button", { name: "Hide OCR" }).click();
+  await expect(firstCard.locator("svg rect")).toHaveCount(0);
+
   // Re-processing yields the same count
   await page.getByRole("button", { name: "Re-process" }).first().click();
   await expect(page.getByText("Done", { exact: true })).toHaveCount(2, { timeout: 90_000 });

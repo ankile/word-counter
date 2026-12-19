@@ -4,24 +4,13 @@ import { mutation, query, type QueryCtx } from "./_generated/server";
 import { requireOwnedBook, requireUserId } from "./auth";
 import { computeBreakdownFromPageLemmas } from "./lemmaCore";
 import { pageLemmasForBook } from "./lemmas";
-import { deletePage, pagesForBook } from "./pages";
+import { avgWordsPerPage, deletePage, pagesForBook, summarizePages } from "./pages";
 import { buildWordEstimatePayload, publishBlocker, samePayload } from "./publish";
 import { drawPages, growSlots, openSlots, shrinkSlots, slotShortfall } from "./sampling";
 import { averageReadability, computeBookEstimate, MIN_RANDOM_PAGES } from "./stats";
 import { COUNTING_VERSION } from "./textAnalysis";
 import { wordEstimatePayload } from "./validators";
 import { CALIBRATED_LOG_SD_LEMMAS, computeVocabularyStats, vocabularyTokens } from "./vocabulary";
-
-function summarizePages(pages: Doc<"pages">[]) {
-  const processed = pages.filter((p) => p.status === "done");
-  const totalWordCount = processed.reduce((sum, p) => sum + p.wordCount!, 0);
-  return {
-    pageCount: pages.length,
-    processedCount: processed.length,
-    totalWordCount,
-    avgWordsPerPage: processed.length > 0 ? Math.round(totalWordCount / processed.length) : null,
-  };
-}
 
 /** The book's language: Book Tracker's if set, otherwise the one Vision detected on most pages ('' if none). */
 export function resolveLanguage(book: Doc<"books">, processed: Doc<"pages">[]): string {
@@ -64,10 +53,12 @@ export const list = query({
       .query("books")
       .withIndex("by_owner_and_tracker_book_id", (q) => q.eq("ownerId", ownerId))
       .collect();
-    const withStats = await Promise.all(
-      books.map(async (book) => ({ ...book, ...summarizePages(await pagesForBook(ctx, book._id)) }))
-    );
-    return withStats.sort((a, b) => (b.activityAt ?? b.createdAt) - (a.activityAt ?? a.createdAt));
+    return books
+      .map((book) => ({
+        ...book,
+        avgWordsPerPage: avgWordsPerPage(book.processedCount, book.totalWordCount),
+      }))
+      .sort((a, b) => (b.activityAt ?? b.createdAt) - (a.activityAt ?? a.createdAt));
   },
 });
 
@@ -279,7 +270,15 @@ export const syncFromTracker = mutation({
       const current = byTrackerId.get(trackerBookId) ?? unlinkedByTitle.get(normalizeTitle(fields.title));
       byTrackerId.delete(trackerBookId);
       if (!current) {
-        await ctx.db.insert("books", { ownerId, trackerBookId, ...fields, createdAt: Date.now() });
+        await ctx.db.insert("books", {
+          ownerId,
+          trackerBookId,
+          ...fields,
+          createdAt: Date.now(),
+          pageCount: 0,
+          processedCount: 0,
+          totalWordCount: 0,
+        });
         continue;
       }
       unlinkedByTitle.delete(normalizeTitle(current.title));
@@ -310,7 +309,7 @@ export const syncFromTracker = mutation({
     }
 
     for (const removed of byTrackerId.values()) {
-      if ((await pagesForBook(ctx, removed._id)).length === 0) {
+      if (removed.pageCount === 0) {
         await ctx.db.delete("books", removed._id);
       }
     }

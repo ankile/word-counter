@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { deletePageLemmas, queueBookLemmas } from "./lemmas";
+import { syncBookPageSummary, upsertPageBoundingBoxes } from "./pages";
 import { boundingBox, pageStatus, readability } from "./validators";
 
 export const updatePageStatus = internalMutation({
@@ -16,9 +17,12 @@ export const updatePageStatus = internalMutation({
     readability: v.optional(readability),
   },
   handler: async (ctx, args) => {
-    const { id, ...updates } = args;
+    const { id, boundingBoxes, ...updates } = args;
     const page = await ctx.db.get("pages", id);
     await deletePageLemmas(ctx, id);
+    if (page) {
+      await upsertPageBoundingBoxes(ctx, page.bookId, id, boundingBoxes);
+    }
     // Absent optional fields are written as undefined, which clears stale results from a previous run
     await ctx.db.patch("pages", id, {
       extractedText: undefined,
@@ -26,14 +30,17 @@ export const updatePageStatus = internalMutation({
       countingVersion: undefined,
       language: undefined,
       error: undefined,
-      boundingBoxes: undefined,
+      hasBoundingBoxes: (boundingBoxes?.length ?? 0) > 0,
       readability: undefined,
       lemmaOverrides: undefined,
       lemmaOverridesVersion: undefined,
       ...updates,
     });
-    if (page && updates.status === "done") {
-      await queueBookLemmas(ctx, page.bookId);
+    if (page) {
+      await syncBookPageSummary(ctx, page.bookId);
+      if (updates.status === "done") {
+        await queueBookLemmas(ctx, page.bookId);
+      }
     }
   },
 });

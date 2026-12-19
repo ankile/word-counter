@@ -6,6 +6,7 @@ import { requireOwnedBook, requireOwnedPage, requireUserId } from "./auth";
 import { deletePageLemmas } from "./lemmas";
 import { openSlots } from "./sampling";
 import { resolveOrdinary, shortPageBelow } from "./stats";
+import type { BoundingBox } from "./validators";
 
 /** All pages of a book, ordered by page number. */
 export async function pagesForBook(ctx: QueryCtx, bookId: Id<"books">) {
@@ -13,6 +14,64 @@ export async function pagesForBook(ctx: QueryCtx, bookId: Id<"books">) {
     .query("pages")
     .withIndex("by_book_and_page_number", (q) => q.eq("bookId", bookId))
     .collect();
+}
+
+export function avgWordsPerPage(processedCount: number, totalWordCount: number): number | null {
+  return processedCount > 0 ? Math.round(totalWordCount / processedCount) : null;
+}
+
+export function summarizePages(pages: Pick<Doc<"pages">, "status" | "wordCount">[]) {
+  const processed = pages.filter((p) => p.status === "done");
+  const totalWordCount = processed.reduce((sum, p) => sum + p.wordCount!, 0);
+  return {
+    pageCount: pages.length,
+    processedCount: processed.length,
+    totalWordCount,
+    avgWordsPerPage: avgWordsPerPage(processed.length, totalWordCount),
+  };
+}
+
+/** Recompute and store a book's cached page counts from its pages. */
+export async function syncBookPageSummary(ctx: MutationCtx, bookId: Id<"books">) {
+  const book = await ctx.db.get("books", bookId);
+  if (!book) return;
+  const { pageCount, processedCount, totalWordCount } = summarizePages(await pagesForBook(ctx, bookId));
+  if (
+    book.pageCount !== pageCount ||
+    book.processedCount !== processedCount ||
+    book.totalWordCount !== totalWordCount
+  ) {
+    await ctx.db.patch("books", bookId, { pageCount, processedCount, totalWordCount });
+  }
+}
+
+export async function upsertPageBoundingBoxes(
+  ctx: MutationCtx,
+  bookId: Id<"books">,
+  pageId: Id<"pages">,
+  boxes: BoundingBox[] | undefined
+) {
+  const existing = await ctx.db
+    .query("pageBoundingBoxes")
+    .withIndex("by_page", (q) => q.eq("pageId", pageId))
+    .unique();
+  if (boxes && boxes.length > 0) {
+    if (existing) {
+      await ctx.db.patch("pageBoundingBoxes", existing._id, { boxes });
+    } else {
+      await ctx.db.insert("pageBoundingBoxes", { bookId, pageId, boxes });
+    }
+  } else if (existing) {
+    await ctx.db.delete("pageBoundingBoxes", existing._id);
+  }
+}
+
+export async function deletePageBoundingBoxes(ctx: MutationCtx, pageId: Id<"pages">) {
+  const existing = await ctx.db
+    .query("pageBoundingBoxes")
+    .withIndex("by_page", (q) => q.eq("pageId", pageId))
+    .unique();
+  if (existing) await ctx.db.delete("pageBoundingBoxes", existing._id);
 }
 
 /** Header lines a page of this book may carry (title on one side, author on the other). */
@@ -30,6 +89,7 @@ export async function queueOcr(ctx: MutationCtx, book: Doc<"books">, page: Pick<
 }
 
 export async function deletePage(ctx: MutationCtx, page: Doc<"pages">) {
+  await deletePageBoundingBoxes(ctx, page._id);
   await deletePageLemmas(ctx, page._id);
   await ctx.storage.delete(page.imageStorageId);
   await ctx.db.delete("pages", page._id);
@@ -54,6 +114,18 @@ export const listByBook = query({
         shortBelow,
       }))
     );
+  },
+});
+
+export const getBoundingBoxes = query({
+  args: { pageId: v.id("pages") },
+  handler: async (ctx, args) => {
+    await requireOwnedPage(ctx, args.pageId);
+    const row = await ctx.db
+      .query("pageBoundingBoxes")
+      .withIndex("by_page", (q) => q.eq("pageId", args.pageId))
+      .unique();
+    return row?.boxes ?? [];
   },
 });
 
@@ -95,10 +167,12 @@ export const createMany = mutation({
         bookPage: args.slots?.[i],
         ordinary: null,
         status: "pending",
+        hasBoundingBoxes: false,
         createdAt: Date.now(),
       });
       await queueOcr(ctx, book, { _id: pageId, imageStorageId });
     }
+    await syncBookPageSummary(ctx, args.bookId);
   },
 });
 
@@ -108,6 +182,7 @@ export const reprocess = mutation({
     const page = await requireOwnedPage(ctx, args.id);
     const book = await requireOwnedBook(ctx, page.bookId);
     await ctx.db.patch("pages", args.id, { status: "pending" });
+    await syncBookPageSummary(ctx, page.bookId);
     await queueOcr(ctx, book, page);
   },
 });
@@ -142,6 +217,8 @@ export const setBookPage = mutation({
 export const remove = mutation({
   args: { id: v.id("pages") },
   handler: async (ctx, args) => {
-    await deletePage(ctx, await requireOwnedPage(ctx, args.id));
+    const page = await requireOwnedPage(ctx, args.id);
+    await deletePage(ctx, page);
+    await syncBookPageSummary(ctx, page.bookId);
   },
 });

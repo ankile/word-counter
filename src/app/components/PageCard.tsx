@@ -1,16 +1,16 @@
 "use client";
 
-import { useMutation } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import Image from "next/image";
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../../../convex/_generated/api";
-import type { Doc } from "../../../convex/_generated/dataModel";
 import type { BoundingBox, PageStatus } from "../../../convex/validators";
 import { CloseIcon } from "./icons";
 
 // countsAsOrdinary is how the estimate classifies the page; shortBelow is the word count under which an automatic
 // page counts as not ordinary (null while too few pages are counted to tell)
-type Page = Doc<"pages"> & { imageUrl: string | null; countsAsOrdinary: boolean; shortBelow: number | null };
+type Page = FunctionReturnType<typeof api.pages.listByBook>[number];
 type Size = { width: number; height: number };
 
 const statusConfig: Record<PageStatus, { className: string; label: string }> = {
@@ -180,9 +180,9 @@ export function PageCard({ page, totalPages }: { page: Page; totalPages: number 
   };
 
   const status = statusConfig[page.status];
-  const boxes = page.boundingBoxes ?? [];
-  const hasBoxes = boxes.length > 0;
-  const overlay = showOverlay && hasBoxes && imageSize && <OcrOverlay boxes={boxes} imageSize={imageSize} />;
+  const hasBoxes = page.hasBoundingBoxes;
+  const boxes = useQuery(api.pages.getBoundingBoxes, showOverlay && hasBoxes ? { pageId: page._id } : "skip");
+  const overlay = showOverlay && boxes && boxes.length > 0 && imageSize && <OcrOverlay boxes={boxes} imageSize={imageSize} />;
   const toggleOverlay = () => setShowOverlay(!showOverlay);
 
   return (

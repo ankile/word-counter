@@ -77,21 +77,25 @@ export const listBooksForLemmatization = internalQuery({
   args: { onlyStale: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const books = await ctx.db.query("books").collect();
-    // Probe at most MIN_VOCABULARY_PAGES pages per book so we don't deserialize all OCR boundingBoxes at once
+    const eligible = books.filter((book) => book.processedCount >= MIN_VOCABULARY_PAGES);
     const rows = await Promise.all(
-      books.map(async (book) => {
-        const sample = await ctx.db
-          .query("pages")
-          .withIndex("by_book_and_page_number", (q) => q.eq("bookId", book._id))
-          .take(MIN_VOCABULARY_PAGES);
-        if (sample.length < MIN_VOCABULARY_PAGES) return null;
-        const stale = book.lemmatizerVersion !== LEMMATIZER_VERSION || book.lemmaStatus !== "done";
+      eligible.map(async (book) => {
+        const [pages, existing] = await Promise.all([
+          pagesForBook(ctx, book._id),
+          pageLemmasForBook(ctx, book._id),
+        ]);
+        const done = pages.filter((p) => p.status === "done" && (p.extractedText?.trim().length ?? 0) > 0);
+        if (done.length < MIN_VOCABULARY_PAGES) return null;
+        const stale =
+          book.lemmatizerVersion !== LEMMATIZER_VERSION ||
+          book.lemmaStatus !== "done" ||
+          done.some((p) => !existing.has(p._id));
         if (args.onlyStale && !stale) return null;
         return {
           bookId: book._id,
           title: book.title,
-          language: resolveLanguage(book, sample) || "en",
-          donePages: sample.length,
+          language: resolveLanguage(book, done) || "en",
+          donePages: done.length,
           stale,
           lemmaStatus: book.lemmaStatus ?? null,
         };
