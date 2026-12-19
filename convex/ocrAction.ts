@@ -3,6 +3,12 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { env, internalAction } from "./_generated/server";
+import {
+  detectEdgeBleedCutoffs,
+  extractMainPageText,
+  isInsideCutoffs,
+  type VisionFullTextPage,
+} from "./ocrBleed";
 import { analyzeText, cleanOcrText, COUNTING_VERSION, countWords, normalizeLanguageCode } from "./textAnalysis";
 
 // Subset of the Cloud Vision images:annotate response that we use
@@ -13,7 +19,7 @@ interface VisionResponse {
       boundingPoly?: { vertices?: { x?: number; y?: number }[] };
     }[];
     fullTextAnnotation?: {
-      pages?: { property?: { detectedLanguages?: { languageCode?: string; confidence?: number }[] } }[];
+      pages?: VisionFullTextPage[];
     };
   }[];
 }
@@ -52,10 +58,23 @@ export const processPage = internalAction({
     const [response] = ((await visionResponse.json()) as VisionResponse).responses;
     // First annotation is the full text, the rest are individual words
     const [fullText, ...words] = response.textAnnotations ?? [];
-    const extractedText = cleanOcrText(fullText?.description ?? "", args.runningHeaders);
+    const allBoxes = words.map((word) => ({
+      text: word.description ?? "",
+      vertices: (word.boundingPoly?.vertices ?? []).map((vertex) => ({ x: vertex.x ?? 0, y: vertex.y ?? 0 })),
+    }));
+    const fullTextPage = response.fullTextAnnotation?.pages?.[0];
+    const imageWidth =
+      fullTextPage?.width ??
+      allBoxes.reduce((max, b) => Math.max(max, ...b.vertices.map((v) => v.x + 1)), 0);
+    const cutoffs = detectEdgeBleedCutoffs(allBoxes, imageWidth);
+    const hasBleed = cutoffs.left !== null || cutoffs.right !== null;
+    const rawText = hasBleed && fullTextPage ? extractMainPageText(fullTextPage, cutoffs) : (fullText?.description ?? "");
+    const boundingBoxes = hasBleed ? allBoxes.filter((b) => isInsideCutoffs(b.vertices, cutoffs)) : allBoxes;
+
+    const extractedText = cleanOcrText(rawText, args.runningHeaders);
     const wordCount = countWords(extractedText);
     // Most confident language on the page; a blank page has none
-    const detected = response.fullTextAnnotation?.pages?.[0]?.property?.detectedLanguages?.[0]?.languageCode;
+    const detected = fullTextPage?.property?.detectedLanguages?.[0]?.languageCode;
     const language = detected ? normalizeLanguageCode(detected) : "";
 
     await ctx.runMutation(internal.ocr.updatePageStatus, {
@@ -65,10 +84,7 @@ export const processPage = internalAction({
       wordCount,
       countingVersion: COUNTING_VERSION,
       language: language || undefined,
-      boundingBoxes: words.map((word) => ({
-        text: word.description ?? "",
-        vertices: (word.boundingPoly?.vertices ?? []).map((vertex) => ({ x: vertex.x ?? 0, y: vertex.y ?? 0 })),
-      })),
+      boundingBoxes,
       readability: wordCount > 0 && (args.bookLanguage || language) === "en" ? analyzeText(extractedText) : undefined,
     });
   },

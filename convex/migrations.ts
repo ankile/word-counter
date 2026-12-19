@@ -113,6 +113,23 @@ export const relemmatizeStaleBooks = internalMutation({
   },
 });
 
+/** Re-run OCR on all pages of a single book (e.g. after OCR cleanup improvements). */
+export const reprocessBookPages = internalMutation({
+  args: { bookId: v.id("books") },
+  handler: async (ctx, args) => {
+    const book = await ctx.db.get("books", args.bookId);
+    if (!book) throw new Error("Book not found");
+    const pages = await pagesForBook(ctx, args.bookId);
+    for (const page of pages) {
+      await ctx.db.patch("pages", page._id, { status: "pending" });
+      await queueOcr(ctx, book, page);
+    }
+    await syncBookPageSummary(ctx, args.bookId);
+    await refreshBookComparison(ctx, args.bookId);
+    return pages.length;
+  },
+});
+
 /** Backfill cached page summary counts on `books` in batches. Idempotent. */
 export const backfillBookSummaries = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())), batchSize: v.optional(v.number()) },
