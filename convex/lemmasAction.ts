@@ -183,7 +183,7 @@ async function runPass2Batch(
 export const lemmatizeBook = internalAction({
   args: { bookId: v.id("books") },
   handler: async (ctx, args) => {
-    const apiKey = (env as Record<string, string | undefined>).ANTHROPIC_API_KEY;
+    const apiKey = env.ANTHROPIC_API_KEY;
     if (!apiKey) {
       // Leave status unset when running without a cloud API key (e.g. local CLI backfill or e2e tests)
       await ctx.runMutation(internal.lemmas.setBookLemmaStatus, {
