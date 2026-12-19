@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requireOwnedBook, requireOwnedPage, requireUserId } from "./auth";
+import { refreshBookComparison } from "./compare";
 import { deletePageLemmas } from "./lemmas";
 import { openSlots } from "./sampling";
 import { resolveOrdinary, shortPageBelow } from "./stats";
@@ -183,6 +184,7 @@ export const reprocess = mutation({
     const book = await requireOwnedBook(ctx, page.bookId);
     await ctx.db.patch("pages", args.id, { status: "pending" });
     await syncBookPageSummary(ctx, page.bookId);
+    await refreshBookComparison(ctx, page.bookId);
     await queueOcr(ctx, book, page);
   },
 });
@@ -191,8 +193,9 @@ export const reprocess = mutation({
 export const setOrdinary = mutation({
   args: { id: v.id("pages"), ordinary: v.union(v.boolean(), v.null()) },
   handler: async (ctx, args) => {
-    await requireOwnedPage(ctx, args.id);
+    const page = await requireOwnedPage(ctx, args.id);
     await ctx.db.patch("pages", args.id, { ordinary: args.ordinary });
+    await refreshBookComparison(ctx, page.bookId);
   },
 });
 
@@ -220,5 +223,6 @@ export const remove = mutation({
     const page = await requireOwnedPage(ctx, args.id);
     await deletePage(ctx, page);
     await syncBookPageSummary(ctx, page.bookId);
+    await refreshBookComparison(ctx, page.bookId);
   },
 });

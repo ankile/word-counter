@@ -4,6 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requireOwnedBook } from "./auth";
 import { resolveLanguage } from "./books";
+import { refreshBookComparison } from "./compare";
 import { LEMMATIZER_VERSION } from "./lemmaCore";
 import { pagesForBook } from "./pages";
 import { lemmaKind, lemmaOverride, lemmaStatus } from "./validators";
@@ -296,5 +297,6 @@ export const saveBookLemmaResults = internalMutation({
       lemmaUpdatedAt: now,
       lemmaDisagreementCount: args.stats.disagreements.length,
     });
+    await refreshBookComparison(ctx, args.bookId);
   },
 });

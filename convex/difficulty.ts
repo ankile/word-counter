@@ -45,9 +45,13 @@ export function distinctInRandomWords(tokens: string[], m: number): number | nul
   if (N < m) return null;
   const counts = new Map<string, number>();
   for (const token of tokens) counts.set(token, (counts.get(token) ?? 0) + 1);
+  // Group words by token count f so lnChoose runs once per distinct frequency instead of once per word
+  const wordsWithFreq = new Map<number, number>();
+  for (const f of counts.values()) wordsWithFreq.set(f, (wordsWithFreq.get(f) ?? 0) + 1);
+  const base = lnChoose(N, m);
   let expected = 0;
-  for (const f of counts.values()) {
-    expected += N - f >= m ? 1 - Math.exp(lnChoose(N - f, m) - lnChoose(N, m)) : 1;
+  for (const [f, words] of wordsWithFreq) {
+    expected += words * (N - f >= m ? 1 - Math.exp(lnChoose(N - f, m) - base) : 1);
   }
   return expected;
 }
@@ -84,33 +88,34 @@ export interface ComparisonPage {
 export function bookDifficulty(pages: ComparisonPage[], totalPages: number | undefined, language: string) {
   const estimate = computeBookEstimate(pages, totalPages);
   if (estimate === null || estimate.totalWords === null) return null;
-  const vocabulary = computeVocabularyStats(pages.map((p) => p.extractedText), totalPages, estimate.totalWords);
+  const rawTokens = pages.map((p) => vocabularyTokens(p.extractedText));
+  const texts = pages.map((p) => p.extractedText);
+  const vocabulary = computeVocabularyStats(texts, totalPages, estimate.totalWords, {
+    tokenize: (_, i) => rawTokens[i],
+  });
   if (vocabulary === null || vocabulary.projection === null) return null;
 
   // The growth curve runs in sampled pages; words per sampled text page converts it to running words
-  const textPages = pages.filter((p) => vocabularyTokens(p.extractedText).length > 0);
-  const wordsPerSampledPage = textPages.reduce((sum, p) => sum + countWords(p.extractedText), 0) / textPages.length;
+  const pageWordCounts = texts.map((text) => countWords(text));
+  const textPageIndices = rawTokens.flatMap((toks, i) => (toks.length > 0 ? [i] : []));
+  const wordsPerSampledPage =
+    textPageIndices.reduce((sum, i) => sum + pageWordCounts[i], 0) / textPageIndices.length;
   const { curve } = vocabulary;
   const reachesCommonLength = estimate.totalWords >= COMMON_LENGTH;
   const readability = language === "en" ? averageReadability(pages.flatMap((p) => (p.readability ? [p.readability] : []))) : null;
 
   // Lemma difficulty measures when every text-bearing page has materialized lemmas
   let lemmas = null;
-  if (textPages.every((p) => p.pageLemmas !== undefined)) {
-    const lemmaVocab = computeVocabularyStats(
-      pages.map((p) => p.extractedText),
-      totalPages,
-      estimate.totalWords,
-      {
-        tokenize: (_, i) => pages[i].pageLemmas?.wordLemmas ?? [],
-        calibratedLogSd: CALIBRATED_LOG_SD_LEMMAS,
-      }
-    );
+  if (textPageIndices.every((i) => pages[i].pageLemmas !== undefined)) {
+    const lemmaVocab = computeVocabularyStats(texts, totalPages, estimate.totalWords, {
+      tokenize: (_, i) => pages[i].pageLemmas?.wordLemmas ?? [],
+      calibratedLogSd: CALIBRATED_LOG_SD_LEMMAS,
+    });
     if (lemmaVocab !== null && lemmaVocab.projection !== null) {
-      const lemmaTextPages = pages.filter((p) => (p.pageLemmas?.wordLemmas.length ?? 0) > 0);
+      const lemmaPageIndices = pages.flatMap((p, i) => ((p.pageLemmas?.wordLemmas.length ?? 0) > 0 ? [i] : []));
       const lemmaWordsPerSampledPage =
-        lemmaTextPages.reduce((sum, p) => sum + countWords(p.extractedText), 0) / lemmaTextPages.length;
-      const breakdown = computeBreakdownFromPageLemmas(lemmaTextPages.map((p) => p.pageLemmas!));
+        lemmaPageIndices.reduce((sum, i) => sum + pageWordCounts[i], 0) / lemmaPageIndices.length;
+      const breakdown = computeBreakdownFromPageLemmas(lemmaPageIndices.map((i) => pages[i].pageLemmas!));
       lemmas = {
         uniqueLemmas: lemmaVocab.projection.uniqueWords,
         uniqueLemmasLow: lemmaVocab.projection.low,
@@ -122,7 +127,7 @@ export function bookDifficulty(pages: ComparisonPage[], totalPages: number | und
           : null,
         newPerThousandAtEnd: newFormsPerThousand(lemmaVocab.curve, lemmaWordsPerSampledPage, estimate.totalWords),
         distinctInRandomWords: distinctInRandomWords(
-          lemmaTextPages.flatMap((p) => p.pageLemmas!.wordLemmas),
+          lemmaPageIndices.flatMap((i) => pages[i].pageLemmas!.wordLemmas),
           RANDOM_WORDS
         ),
         formsPerLemma: breakdown.formsPerLemma,
@@ -130,8 +135,8 @@ export function bookDifficulty(pages: ComparisonPage[], totalPages: number | und
         ocrNoiseShare: breakdown.ocrNoiseShare,
         curve: lemmaVocab.curve,
         wordsPerSampledPage: lemmaWordsPerSampledPage,
-        sampledWords: Math.round(lemmaTextPages.length * lemmaWordsPerSampledPage),
-        sampledPages: lemmaTextPages.length,
+        sampledWords: Math.round(lemmaPageIndices.length * lemmaWordsPerSampledPage),
+        sampledPages: lemmaPageIndices.length,
       };
     }
   }
@@ -151,13 +156,13 @@ export function bookDifficulty(pages: ComparisonPage[], totalPages: number | und
     uniqueAtCommonLength: reachesCommonLength ? formsAfter(curve, wordsPerSampledPage, COMMON_LENGTH) : null,
     newPerThousandAtCommonLength: reachesCommonLength ? newFormsPerThousand(curve, wordsPerSampledPage, COMMON_LENGTH) : null,
     newPerThousandAtEnd: newFormsPerThousand(curve, wordsPerSampledPage, estimate.totalWords),
-    distinctInRandomWords: distinctInRandomWords(textPages.flatMap((p) => vocabularyTokens(p.extractedText)), RANDOM_WORDS),
+    distinctInRandomWords: distinctInRandomWords(textPageIndices.flatMap((i) => rawTokens[i]), RANDOM_WORDS),
     fleschKincaidGrade: readability?.fleschKincaidGrade ?? null,
     // For the charts: the curve in sampled pages, and how many running words the sample and the book hold
     curve,
     wordsPerSampledPage,
-    sampledWords: Math.round(textPages.length * wordsPerSampledPage),
-    sampledPages: textPages.length,
+    sampledWords: Math.round(textPageIndices.length * wordsPerSampledPage),
+    sampledPages: textPageIndices.length,
     lemmas,
   };
 }

@@ -1,4 +1,5 @@
 import { internalMutation } from "./_generated/server";
+import { deleteBookComparison } from "./compare";
 import { deletePage, pagesForBook } from "./pages";
 
 // Firebase UIDs of the synthetic end-to-end test accounts (see e2e/testAccounts.ts)
@@ -18,6 +19,7 @@ export const resetE2eAccounts = internalMutation({
         for (const page of await pagesForBook(ctx, book._id)) {
           await deletePage(ctx, page);
         }
+        await deleteBookComparison(ctx, book._id);
         await ctx.db.delete("books", book._id);
         deleted++;
       }

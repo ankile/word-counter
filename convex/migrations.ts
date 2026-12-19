@@ -5,6 +5,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
+import { refreshBookComparison } from "./compare";
 import { LEMMATIZER_VERSION } from "./lemmaCore";
 import { pageLemmasForBook, queueBookLemmas } from "./lemmas";
 import { pagesForBook, queueOcr, summarizePages, syncBookPageSummary } from "./pages";
@@ -80,6 +81,7 @@ export const reprocessStalePages = internalMutation({
     }
     for (const bookId of affectedBooks) {
       await syncBookPageSummary(ctx, bookId);
+      await refreshBookComparison(ctx, bookId);
     }
     return queued;
   },
@@ -129,6 +131,26 @@ export const backfillBookSummaries = internalMutation({
         await ctx.db.patch("books", book._id, { pageCount, processedCount, totalWordCount });
         updated++;
       }
+    }
+    return {
+      updated,
+      scanned: batch.page.length,
+      isDone: batch.isDone,
+      continueCursor: batch.continueCursor,
+    };
+  },
+});
+
+/** Backfill materialized `bookComparisons` rows in batches. Idempotent. */
+export const backfillBookComparisons = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())), batchSize: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const batch = await ctx.db
+      .query("books")
+      .paginate({ cursor: args.cursor ?? null, numItems: args.batchSize ?? 25 });
+    let updated = 0;
+    for (const book of batch.page) {
+      if (await refreshBookComparison(ctx, book._id)) updated++;
     }
     return {
       updated,

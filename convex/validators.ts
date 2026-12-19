@@ -67,6 +67,48 @@ export const wordEstimatePayload = v.object({
   vocabulary: v.union(v.object({ uniqueWords: v.number(), low: v.number(), high: v.number() }), v.null()),
 });
 
+const lemmaDifficulty = v.object({
+  uniqueLemmas: v.number(),
+  uniqueLemmasLow: v.number(),
+  uniqueLemmasHigh: v.number(),
+  uniqueShare: v.number(),
+  uniqueAtCommonLength: v.union(v.number(), v.null()),
+  newPerThousandAtCommonLength: v.union(v.number(), v.null()),
+  newPerThousandAtEnd: v.number(),
+  distinctInRandomWords: v.union(v.number(), v.null()),
+  formsPerLemma: v.union(v.number(), v.null()),
+  properNounShare: v.number(),
+  ocrNoiseShare: v.number(),
+  curve: v.array(v.number()),
+  wordsPerSampledPage: v.number(),
+  sampledWords: v.number(),
+  sampledPages: v.number(),
+});
+
+// Materialized difficulty summary cached per comparable book so compare:list never scans pages
+export const bookDifficultyValidator = v.object({
+  provisional: v.boolean(),
+  sendable: v.boolean(),
+  wordsPerPage: v.number(),
+  totalWords: v.number(),
+  totalWordsLow: v.number(),
+  totalWordsHigh: v.number(),
+  uniqueWords: v.number(),
+  uniqueWordsLow: v.number(),
+  uniqueWordsHigh: v.number(),
+  uniqueShare: v.number(),
+  uniqueAtCommonLength: v.union(v.number(), v.null()),
+  newPerThousandAtCommonLength: v.union(v.number(), v.null()),
+  newPerThousandAtEnd: v.number(),
+  distinctInRandomWords: v.union(v.number(), v.null()),
+  fleschKincaidGrade: v.union(v.number(), v.null()),
+  curve: v.array(v.number()),
+  wordsPerSampledPage: v.number(),
+  sampledWords: v.number(),
+  sampledPages: v.number(),
+  lemmas: v.union(lemmaDifficulty, v.null()),
+});
+
 export type PageStatus = Infer<typeof pageStatus>;
 export type PageOrigin = Infer<typeof pageOrigin>;
 export type LemmaKind = Infer<typeof lemmaKind>;

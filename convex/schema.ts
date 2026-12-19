@@ -1,6 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import {
+  bookDifficultyValidator,
   boundingBox,
   lemmaKind,
   lemmaOverride,
@@ -141,4 +142,16 @@ export default defineSchema({
     ),
     createdAt: v.number(),
   }).index("by_book", ["bookId", "createdAt"]),
+
+  // Materialized difficulty stats per comparable book so compare:list runs in O(books) without scanning pages
+  bookComparisons: defineTable({
+    ownerId: v.string(),
+    bookId: v.id("books"),
+    bookCreatedAt: v.number(),
+    title: v.string(),
+    author: v.union(v.string(), v.null()),
+    difficulty: bookDifficultyValidator,
+  })
+    .index("by_owner", ["ownerId"])
+    .index("by_book", ["bookId"]),
 });

@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
+import { refreshBookComparison } from "./compare";
 import { deletePageLemmas, queueBookLemmas } from "./lemmas";
 import { syncBookPageSummary, upsertPageBoundingBoxes } from "./pages";
 import { boundingBox, pageStatus, readability } from "./validators";
@@ -38,6 +39,7 @@ export const updatePageStatus = internalMutation({
     });
     if (page) {
       await syncBookPageSummary(ctx, page.bookId);
+      await refreshBookComparison(ctx, page.bookId);
       if (updates.status === "done") {
         await queueBookLemmas(ctx, page.bookId);
       }

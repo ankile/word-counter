@@ -150,4 +150,19 @@ describe("computeVocabularyStats", () => {
     expect(lemmaStats.seenUniqueWords).toBeLessThan(formStats.seenUniqueWords);
     expect(lemmaStats.projection!.calibratedPercent).toBeCloseTo(100 * (Math.exp(0.8 / Math.sqrt(4)) - 1), 6);
   });
+
+  test("fast leave-one-out jackknife matches direct refitting on each subset", () => {
+    const stats = computeVocabularyStats(pages, 300, 72_000)!;
+    const horizon = stats.projection!.pages;
+    const tokenSets = pages.map((text) => new Set(vocabularyTokens(text)));
+    const directLoo = tokenSets.map((_, i) => {
+      const subset = tokenSets.filter((__, j) => j !== i);
+      const rarefied = rarefactionCurve(subset);
+      const fit = fitGrowthCurve(rarefied.map((y, idx) => ({ x: idx + 1, y })));
+      return Math.log(growthCurveAt(fit, horizon));
+    });
+    const mean = directLoo.reduce((s, x) => s + x, 0) / directLoo.length;
+    const sd = Math.sqrt(((directLoo.length - 1) / directLoo.length) * directLoo.reduce((s, x) => s + (x - mean) ** 2, 0));
+    expect(stats.projection!.leaveOneOutPercent).toBeCloseTo(100 * (Math.exp(sd) - 1), 8);
+  });
 });

@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { requireOwnedBook, requireUserId } from "./auth";
+import { deleteBookComparison, refreshBookComparison } from "./compare";
 import { computeBreakdownFromPageLemmas } from "./lemmaCore";
 import { pageLemmasForBook } from "./lemmas";
 import { avgWordsPerPage, deletePage, pagesForBook, summarizePages } from "./pages";
@@ -10,7 +11,7 @@ import { drawPages, growSlots, openSlots, shrinkSlots, slotShortfall } from "./s
 import { averageReadability, computeBookEstimate, MIN_RANDOM_PAGES } from "./stats";
 import { COUNTING_VERSION } from "./textAnalysis";
 import { wordEstimatePayload } from "./validators";
-import { CALIBRATED_LOG_SD_LEMMAS, computeVocabularyStats, vocabularyTokens } from "./vocabulary";
+import { CALIBRATED_LOG_SD_LEMMAS, computeVocabularyStats, MIN_VOCABULARY_PAGES, vocabularyTokens } from "./vocabulary";
 
 /** The book's language: Book Tracker's if set, otherwise the one Vision detected on most pages ('' if none). */
 export function resolveLanguage(book: Doc<"books">, processed: Doc<"pages">[]): string {
@@ -153,6 +154,7 @@ export const remove = mutation({
     for (const page of await pagesForBook(ctx, args.id)) {
       await deletePage(ctx, page);
     }
+    await deleteBookComparison(ctx, args.id);
     await ctx.db.delete("books", args.id);
   },
 });
@@ -287,6 +289,7 @@ export const syncFromTracker = mutation({
       if (changed) {
         await ctx.db.patch("books", current._id, { trackerBookId, ...fields });
       }
+      let pagesDemoted = false;
       // A new page count leaves the random pages drawn from the wrong range
       const [oldTotal, newTotal] = [current.totalPages, fields.totalPages];
       if (current.randomSlots?.length && oldTotal !== undefined && newTotal !== undefined && newTotal !== oldTotal) {
@@ -298,6 +301,7 @@ export const syncFromTracker = mutation({
             growthSlots: current.growthSlots?.filter((slot) => slot <= newTotal),
           });
           for (const page of demote) await ctx.db.patch("pages", page._id, { origin: "chosen" });
+          pagesDemoted = demote.length > 0;
         } else {
           const slots = growSlots(current.randomSlots, oldTotal, newTotal);
           await ctx.db.patch("books", current._id, {
@@ -306,10 +310,14 @@ export const syncFromTracker = mutation({
           });
         }
       }
+      if ((changed || pagesDemoted) && current.processedCount >= MIN_VOCABULARY_PAGES) {
+        await refreshBookComparison(ctx, current._id);
+      }
     }
 
     for (const removed of byTrackerId.values()) {
       if (removed.pageCount === 0) {
+        await deleteBookComparison(ctx, removed._id);
         await ctx.db.delete("books", removed._id);
       }
     }

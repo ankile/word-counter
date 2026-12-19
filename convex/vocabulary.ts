@@ -30,6 +30,37 @@ export function vocabularyTokens(text: string): string[] {
   );
 }
 
+function rarefactionFromHistogram(hist: Int32Array, n: number): number[] {
+  const result = new Array<number>(n).fill(0);
+  for (let d = 1; d <= n; d++) {
+    const count = hist[d];
+    if (count === 0) continue;
+    let missed = 1;
+    for (let k = 0; k < n; k++) {
+      const num = n - d - k;
+      missed = num > 0 ? (missed * num) / (n - k) : 0;
+      result[k] += count * (1 - missed);
+    }
+  }
+  return result;
+}
+
+/** Precomputed hit probabilities for m pages: table[d][k] = 1 - C(m - d, k + 1) / C(m, k + 1). */
+function buildHitProbTable(m: number): Float64Array[] {
+  const table: Float64Array[] = new Array(m + 1);
+  for (let d = 1; d <= m; d++) {
+    const row = new Float64Array(m);
+    let missed = 1;
+    for (let k = 0; k < m; k++) {
+      const num = m - d - k;
+      missed = num > 0 ? (missed * num) / (m - k) : 0;
+      row[k] = 1 - missed;
+    }
+    table[d] = row;
+  }
+  return table;
+}
+
 /**
  * Expected distinct words in k random pages out of n, for k = 1..n. A word on d of the n pages is
  * missed by a k-page draw with probability C(n−d, k) / C(n, k).
@@ -38,24 +69,58 @@ export function rarefactionCurve(pages: Set<string>[]): number[] {
   const n = pages.length;
   const pagesPerWord = new Map<string, number>();
   for (const page of pages) for (const word of page) pagesPerWord.set(word, (pagesPerWord.get(word) ?? 0) + 1);
-  // Words grouped by how many pages they appear on
-  const wordsOnDPages = new Map<number, number>();
-  for (const d of pagesPerWord.values()) wordsOnDPages.set(d, (wordsOnDPages.get(d) ?? 0) + 1);
-
-  return Array.from({ length: n }, (_, i) => {
-    const k = i + 1;
-    let expected = 0;
-    for (const [d, count] of wordsOnDPages) {
-      let missed = 1;
-      for (let j = 0; j < k && missed > 0; j++) missed *= Math.max(0, n - d - j) / (n - j);
-      expected += count * (1 - missed);
-    }
-    return expected;
-  });
+  const hist = new Int32Array(n + 1);
+  for (const d of pagesPerWord.values()) hist[d]++;
+  return rarefactionFromHistogram(hist, n);
 }
 
 /** Coefficients [a, b, c] of log V = a + b·log k + c·(log k)². */
 export type GrowthCurve = [number, number, number];
+
+/** Precomputed least-squares solver for log y = a + b·log x + c·(log x)² at x = 1..m. */
+function makeGrowthCurveFitter(m: number) {
+  const lx = new Float64Array(m);
+  const lx2 = new Float64Array(m);
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+  for (let k = 0; k < m; k++) {
+    const l = Math.log(k + 1);
+    const l2 = l * l;
+    lx[k] = l;
+    lx2[k] = l2;
+    s0 += 1;
+    s1 += l;
+    s2 += l2;
+    s3 += l2 * l;
+    s4 += l2 * l2;
+  }
+  const c00 = s2 * s4 - s3 * s3;
+  const c01 = s2 * s3 - s1 * s4;
+  const c02 = s1 * s3 - s2 * s2;
+  const c11 = s0 * s4 - s2 * s2;
+  const c12 = s1 * s2 - s0 * s3;
+  const c22 = s0 * s2 - s1 * s1;
+  const invDet = 1 / (s0 * c00 + s1 * c01 + s2 * c02);
+
+  return (ys: ArrayLike<number>): GrowthCurve => {
+    const y0 = ys[0];
+    let constant = true;
+    let r0 = 0, r1 = 0, r2 = 0;
+    for (let k = 0; k < m; k++) {
+      const y = ys[k];
+      if (y !== y0) constant = false;
+      const ly = Math.log(y);
+      r0 += ly;
+      r1 += lx[k] * ly;
+      r2 += lx2[k] * ly;
+    }
+    if (constant) return [Math.log(y0), 0, 0];
+    return [
+      (c00 * r0 + c01 * r1 + c02 * r2) * invDet,
+      (c01 * r0 + c11 * r1 + c12 * r2) * invDet,
+      (c02 * r0 + c12 * r1 + c22 * r2) * invDet,
+    ];
+  };
+}
 
 /** Least-squares fit of log y = a + b·log x + c·(log x)² (normal equations, Cramer's rule). */
 export function fitGrowthCurve(points: { x: number; y: number }[]): GrowthCurve {
@@ -86,14 +151,6 @@ export function growthCurveAt([a, b, c]: GrowthCurve, k: number): number {
 /** Fitted new distinct words on page k. */
 export const growthCurveMarginal = (curve: GrowthCurve, k: number) =>
   growthCurveAt(curve, k) - (k > 1 ? growthCurveAt(curve, k - 1) : 0);
-
-function fitPages(pages: Set<string>[]) {
-  const rarefied = rarefactionCurve(pages);
-  const fit: GrowthCurve = rarefied.every((v) => v === rarefied[0])
-    ? [Math.log(rarefied[0]), 0, 0]
-    : fitGrowthCurve(rarefied.map((y, i) => ({ x: i + 1, y })));
-  return { rarefied, fit };
-}
 
 /** How well the curve matches the rarefied points it was fitted to (residuals in log space). */
 export function fitQuality(curve: GrowthCurve, rarefied: number[]) {
@@ -137,18 +194,50 @@ export function computeVocabularyStats(
   if (n < MIN_VOCABULARY_PAGES) return null;
 
   const pages = textPages.map((p) => p.words);
-  const { rarefied, fit } = fitPages(pages);
+  const pagesPerWord = new Map<string, number>();
+  for (const page of pages) for (const word of page) pagesPerWord.set(word, (pagesPerWord.get(word) ?? 0) + 1);
+  const hist = new Int32Array(n + 1);
+  for (const d of pagesPerWord.values()) hist[d]++;
+  const rarefied = rarefactionFromHistogram(hist, n);
+  const fit = makeGrowthCurveFitter(n)(rarefied);
   const sampledWordsPerPage = textPages.reduce((sum, p) => sum + countWords(p.text), 0) / n;
   const horizon = totalWords === undefined ? totalPages : Math.round(totalWords / sampledWordsPerPage);
 
   let projection = null;
   if (totalPages !== undefined && horizon !== undefined && horizon >= n) {
     const logEstimate = Math.log(growthCurveAt(fit, horizon));
-    const leaveOneOut = pages.map((_, i) =>
-      Math.log(growthCurveAt(fitPages(pages.filter((__, j) => j !== i)).fit, horizon))
-    );
-    const meanLoo = leaveOneOut.reduce((s, x) => s + x, 0) / n;
-    const jackknifeSd = Math.sqrt(((n - 1) / n) * leaveOneOut.reduce((s, x) => s + (x - meanLoo) ** 2, 0));
+    const m = n - 1;
+    const hitProb = buildHitProbTable(m);
+    const fitLoo = makeGrowthCurveFitter(m);
+    const looRarefied = new Float64Array(m);
+    const leaveOneOut = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const page = pages[i];
+      for (const word of page) {
+        const d = pagesPerWord.get(word)!;
+        hist[d]--;
+        if (d > 1) hist[d - 1]++;
+      }
+      looRarefied.fill(0);
+      for (let d = 1; d <= m; d++) {
+        const count = hist[d];
+        if (count === 0) continue;
+        const row = hitProb[d];
+        for (let k = 0; k < m; k++) looRarefied[k] += count * row[k];
+      }
+      leaveOneOut[i] = Math.log(growthCurveAt(fitLoo(looRarefied), horizon));
+      for (const word of page) {
+        const d = pagesPerWord.get(word)!;
+        hist[d]++;
+        if (d > 1) hist[d - 1]--;
+      }
+    }
+    let sumLoo = 0;
+    for (let i = 0; i < n; i++) sumLoo += leaveOneOut[i];
+    const meanLoo = sumLoo / n;
+    let sumSq = 0;
+    for (let i = 0; i < n; i++) sumSq += (leaveOneOut[i] - meanLoo) ** 2;
+    const jackknifeSd = Math.sqrt(((n - 1) / n) * sumSq);
     const calibratedSd = calibratedLogSd / Math.sqrt(n);
     const sd = Math.max(jackknifeSd, calibratedSd);
     projection = {
