@@ -2,9 +2,10 @@ import { describe, expect, test } from "vitest";
 import { drawPages, growSlots, openSlots, shrinkSlots, SLOT_BATCH, slotShortfall } from "./sampling";
 
 describe("drawPages", () => {
-  test("draws distinct pages in 1..totalPages, skipping taken ones", () => {
+  test("draws distinct pages in 1..totalPages in ascending order, skipping taken ones", () => {
     const drawn = drawPages(50, [1, 2, 3], 20);
     expect(new Set(drawn).size).toBe(20);
+    expect(drawn).toEqual([...drawn].sort((a, b) => a - b));
     for (const page of drawn) {
       expect(page).toBeGreaterThanOrEqual(4);
       expect(page).toBeLessThanOrEqual(50);
@@ -12,7 +13,7 @@ describe("drawPages", () => {
   });
 
   test("stops when the book runs out of pages", () => {
-    expect(drawPages(5, [2, 4], 10).sort()).toEqual([1, 3, 5]);
+    expect(drawPages(5, [2, 4], 10)).toEqual([1, 3, 5]);
   });
 
   test("is uniform over the remaining pages", () => {
@@ -34,13 +35,13 @@ test("open slots cover what the estimate wants, a batch at a time", () => {
   expect(slotShortfall(2, 0, 5)).toBe(0);
 });
 
-test("a slot stays open until a random page carries its page number", () => {
+test("a slot stays open until a random page carries its page number, sorted ascending", () => {
   const pages = [
     { origin: "random" as const, bookPage: 214 },
     // A chosen page on a slot's page number doesn't fill it
     { origin: "chosen" as const, bookPage: 37 },
   ];
-  expect(openSlots([214, 37, 120], pages)).toEqual([37, 120]);
+  expect(openSlots([214, 120, 37], pages)).toEqual([37, 120]);
 });
 
 describe("growSlots", () => {

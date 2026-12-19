@@ -183,8 +183,10 @@ test("random pages, blank ones included, correct the hand-picked estimate", asyn
   await page.getByRole("link", { name: /^Foundation/ }).click();
   const randomCard = page.getByRole("region", { name: "Random pages" });
   const slots = randomCard.getByText(/^Photograph page \d+$/);
-  // With nothing counted yet, the minimum random sample is suggested
+  // With nothing counted yet, the minimum random sample is suggested, sorted ascending within the batch
   await expect(slots).toHaveCount(MIN_RANDOM_PAGES);
+  const initialSlotPages = (await slots.allTextContents()).map((text) => Number(text.replace(/\D/g, "")));
+  expect(initialSlotPages).toEqual([...initialSlotPages].sort((a, b) => a - b));
   // The synthetic books aren't linked to a catalog edition, so nothing can be sent
   await expect(page.getByRole("button", { name: "Send to Book Tracker" })).toBeDisabled();
   await expect(page.getByText("Link this book to the catalog in Book Tracker first")).toBeVisible();
@@ -242,9 +244,11 @@ test("random pages, blank ones included, correct the hand-picked estimate", asyn
     )
   ).toBeVisible();
   await expect(estimateCard.getByText(`${expected.totalWords!.toLocaleString("en-US")} words`)).toBeVisible();
-  // Open slots are topped up toward what the ±10% target needs, one batch at a time
+  // Open slots are topped up toward what the ±10% target needs, one batch at a time, sorted ascending
   expect(expected.randomPagesForRecommended).toBeGreaterThan(SLOT_BATCH);
   await expect(slots).toHaveCount(SLOT_BATCH);
+  const toppedUpSlotPages = (await slots.allTextContents()).map((text) => Number(text.replace(/\D/g, "")));
+  expect(toppedUpSlotPages).toEqual([...toppedUpSlotPages].sort((a, b) => a - b));
 });
 
 test("bad photos recover without losing good uploads or blocking random slots", async ({ page, isMobile }) => {

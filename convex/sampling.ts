@@ -20,7 +20,7 @@ export function slotShortfall(wanted: number, inFlight: number, open: number): n
   return Math.max(0, Math.min(wanted - inFlight, SLOT_BATCH) - open);
 }
 
-/** Draw up to `count` page numbers uniformly without replacement from 1..totalPages, skipping `taken`. */
+/** Draw up to `count` page numbers uniformly without replacement from 1..totalPages, skipping `taken`, sorted ascending. */
 export function drawPages(totalPages: number, taken: number[], count: number, random = Math.random): number[] {
   const skip = new Set(taken);
   const available = Array.from({ length: totalPages }, (_, i) => i + 1).filter((page) => !skip.has(page));
@@ -30,13 +30,13 @@ export function drawPages(totalPages: number, taken: number[], count: number, ra
     const j = i + Math.floor(random() * (available.length - i));
     [available[i], available[j]] = [available[j], available[i]];
   }
-  return available.slice(0, n);
+  return available.slice(0, n).sort((a, b) => a - b);
 }
 
-/** Slots no random page has been photographed for yet, in draw order. */
+/** Slots no random page has been photographed for yet, sorted ascending for easier collection. */
 export function openSlots(slots: number[], pages: SlotPage[]): number[] {
   const filled = new Set(pages.flatMap((p) => (p.origin === "random" ? [p.bookPage!] : [])));
-  return slots.filter((slot) => !filled.has(slot));
+  return slots.filter((slot) => !filled.has(slot)).sort((a, b) => a - b);
 }
 
 /**
